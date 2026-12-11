@@ -7,9 +7,16 @@ harness.
 
 ## 1. SQIsign signature malleability (known, inherited from upstream)
 
-**Status**: known limitation, not a forgery. Documented, not yet fixed
-(fixing requires a signature-format change that breaks compatibility with
-already-issued signatures).
+**Status**: known limitation, not a forgery. A naive canonicalization was
+implemented and tested (2026-12-12) and **reverted**: reducing the matrix
+entries modulo `2^(SQIsign_response_length − backtracking)` on the signer
+side broke honest verification in ~80% of cases (100/100 → ~20/100).
+This proves the verification genuinely depends on the top bits of the
+matrix in a signature-dependent way (the accepted mutants form a
+structured but joint subset of the top-bit space, not a simple ignored
+region).  A correct fix therefore requires protocol-level work (canonical
+kernel representatives in the theta chain), not a quick bound change —
+tracked as future work for the orisium protocol design phase.
 
 The verifier does not fully bind the top bits of the 4 entries of the
 basis-change matrix `mat_Bchall_can_to_B_chall`:
@@ -39,8 +46,12 @@ protocols that rely on unique signatures).
 **Recommended fix (protocol change, needs coordinated rollout)**: have the
 signer canonicalize the matrix entries modulo `2^SQIsign_response_length`
 and tighten `check_canonical_basis_change_matrix()` to reject anything
-above that bound.  Until then, consumers should treat signatures as
-non-canonical (re-hash the exact bytes if uniqueness is needed).
+above that bound.  **Note**: this exact approach was implemented and
+tested on 2026-12-12 and broke honest verification (~80% of signatures
+failed), so the real fix must be designed at the theta-chain level
+(canonical kernel representatives), not as a simple bound change.  Until
+then, consumers should treat signatures as non-canonical (re-hash the
+exact bytes if uniqueness is needed).
 
 ## 2. Denial-of-service on malformed signatures (fixed)
 
