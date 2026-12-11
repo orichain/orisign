@@ -36,9 +36,10 @@ Requirements:
   without it the GPU backend is skipped)
 
 ```sh
-make            # builds liborisign.a  (SQIsign + ML-KEM [+ GPU backend])
-make bench      # builds + runs ML-KEM KAT tests and the GPU verify benchmark
-make orisign    # CPU sign/verify profiling binary
+make               # builds liborisign.a  (SQIsign + ML-KEM [+ GPU backend])
+make bench         # ML-KEM KAT tests + GPU verify benchmark
+make test-attacks  # signature attack harness (bit-flip sweeps, edge cases)
+make orisign       # CPU sign/verify profiling binary
 ```
 
 ### OpenBSD 7.9 (CPU-only)
@@ -129,6 +130,15 @@ parameter sets.
 The field is F_p² with p = 5·2²⁴⁸ − 1, in the upstream p255-style
 5×51-bit unsaturated Montgomery representation. The core is upstream
 SQIsign; see `NOTICE` and `LICENSE`.
+
+## Security
+
+See `SECURITY.md` for known findings: SQIsign signature malleability (the
+top bits of the basis-change matrix are not fully bound — no forgery, but
+signatures are not canonical) and the denial-of-service fixes applied to
+the verification path. `make test-attacks` runs the attack harness
+(exhaustive bit-flip sweeps over signature and public key, boundary and
+mixing cases, fuzzing) and cross-checks CPU vs GPU on every case.
 
 ## Contributing
 

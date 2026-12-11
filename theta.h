@@ -252,7 +252,6 @@ static inline int gluing_compute(
         file_name, line_num, 
 #endif
         &out->M, &K1_4, &K2_4, E12)) {
-    printf("gluing failed as kernel does not have correct order");
     return 0;
   }
   theta_point_t TT1, TT2;
@@ -805,7 +804,6 @@ static inline int _theta_chain_compute_impl(
   theta_splitting_t last_step;
   bool is_split = splitting_compute(&last_step, &theta, extra_torsion ? 8 : -1, randomize);
   if (!is_split) {
-    printf("kernel did not generate an isogeny between elliptic products\n");
     return 0;
   }
   if (!theta_product_structure_to_elliptic_product(E34, &last_step.B)) return 0;

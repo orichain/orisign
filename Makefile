@@ -66,6 +66,9 @@ LIBNAME  := liborisign.a
 OBJS     := globals.o fips202.o randombytes.o mlkem/mlkem.o
 ifeq ($(HAVE_CUDA),1)
 OBJS     += gpu/gpu_verify.o
+else
+# CPU stubs keep the gpu_verify.h API linkable without CUDA (e.g. OpenBSD)
+OBJS     += gpu/gpu_stubs.o
 endif
 
 # --- Targets ---------------------------------------------------------------
@@ -119,6 +122,16 @@ bench_mlkem: mlkem/bench_mlkem.c $(LIBNAME)
 	  mlkem/bench_mlkem.c -L. -lorisign $(LDFLAGS) -lm
 
 ifeq ($(HAVE_CUDA),1)
+test_sig_attacks: test/test_sig_attacks.c $(LIBNAME)
+	$(CC) $(NATIVE_CFLAGS) -O2 $(CPPFLAGS) -I. -Igpu -c test/test_sig_attacks.c -o test/test_sig_attacks.o
+	$(NVCC) $(NVFLAGS) -o $@ test/test_sig_attacks.o -L. -lorisign $(LDFLAGS) -lm -lgmp
+else
+test_sig_attacks: test/test_sig_attacks.c $(LIBNAME)
+	$(CC) $(NATIVE_CFLAGS) -O2 $(CPPFLAGS) -I. -Igpu -o $@ \
+	  test/test_sig_attacks.c -L. -lorisign $(LDFLAGS) -lm -lgmp
+endif
+
+ifeq ($(HAVE_CUDA),1)
 bench_gpu_verify: gpu/bench_gpu_verify.c $(LIBNAME)
 	$(CC) $(NATIVE_CFLAGS) -O2 $(CPPFLAGS) -I. -Igpu -c gpu/bench_gpu_verify.c -o gpu/bench_gpu_verify.o
 	$(NVCC) $(NVFLAGS) -o $@ gpu/bench_gpu_verify.o \
@@ -143,7 +156,11 @@ ifeq ($(HAVE_CUDA),1)
 	./bench_gpu_verify
 endif
 
-test: bench
+test-attacks: test_sig_attacks
+	@echo "=== SQIsign signature attack harness ==="
+	./test_sig_attacks
+
+test: bench test-attacks
 
 # ---------------------------------------------------------------------------
 

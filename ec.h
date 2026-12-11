@@ -1707,17 +1707,19 @@ static inline uint32_t is_on_curve(const fp2_t *x, const ec_curve_t *curve) {
 
 static inline uint8_t find_nA_x_coord(fp2_t *x, ec_curve_t *curve, const uint8_t start) {
   assert(!fp2_is_square(&curve->A));
-  uint8_t n = start;
+  uint16_t n = start;
   if (n == 1) {
     fp2_copy(x, &curve->A);
   } else {
     fp2_mul_small(x, &curve->A, n);
   }
-  while (!is_on_curve(x, curve)) {
+  /* Cap the search: for tampered curves this walk may never hit the curve.
+   * On failure the caller gets a garbage point and rejects downstream. */
+  while (!is_on_curve(x, curve) && n < 384) {
     fp2_add(x, x, &curve->A);
     n++;
   }
-  uint8_t hint = n < 128 ? n : 0;
+  uint8_t hint = n < 128 ? (uint8_t)n : 0;
   return hint;
 }
 
@@ -1733,7 +1735,7 @@ static inline uint8_t find_nqr_factor(
   fp_t b, tmp;
   fp2_t z, t0, t1;
   do {
-    while (qr_b) {
+    while (qr_b && n < 512) {
       fp_set_small(&tmp, (uint32_t)n * n + 1);
       qr_b = fp_is_square(&tmp);
       n++;
@@ -1896,6 +1898,9 @@ static inline int ec_curve_to_basis_2f_from_hint(
   ec_point_t P, Q;
   if (!hint_P) {
     if (!hint_A) {
+      /* Tampered key/signature: the hint claims a non-square A but A is a
+       * square, in which case the n*A walk cannot terminate.  Reject. */
+      if (fp2_is_square(&curve->A)) return 0;
       find_nA_x_coord(&P.x, curve, 128);
     } else {
       find_nqr_factor(

@@ -66,9 +66,10 @@ Supported platforms: **Rocky Linux 10.3** (full, incl. CUDA 13.x) and
 ## Build & test loop
 
 ```sh
-make            # liborisign.a (SQIsign core + ML-KEM [+ GPU object if nvcc present])
-make bench      # bench_mlkem (FIPS 203 KATs) + bench_gpu_verify (CPU/GPU cross-check)
-make orisign    # CPU sign/verify profiling binary (optional, slow)
+make               # liborisign.a (SQIsign core + ML-KEM [+ GPU object if nvcc present])
+make bench         # bench_mlkem (FIPS 203 KATs) + bench_gpu_verify (CPU/GPU cross-check)
+make test-attacks  # test_sig_attacks: bit-flip sweeps + edge cases, CPU vs GPU
+make orisign       # CPU sign/verify profiling binary (optional, slow)
 ```
 
 `make bench` must pass on the primary machine (Rocky Linux 10.3 with
@@ -80,7 +81,10 @@ Before committing:
 1. `make clean && make` succeeds (both with and without CUDA available).
 2. `./bench_mlkem` prints `ALL TESTS PASSED`.
 3. `./bench_gpu_verify` prints `ALL CHECKS PASSED` (on GPU machines).
-4. `git diff --stat` reviewed; no stray binaries/object files (see
+4. `./test_sig_attacks` prints `ALL NON-MALLEABLE ATTACKS REJECTED`
+   (malleable mutants are documented in `SECURITY.md`; any other accepted
+   mutant is a hard failure).
+5. `git diff --stat` reviewed; no stray binaries/object files (see
    `.gitignore`).
 
 ## Repository map
