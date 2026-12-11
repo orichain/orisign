@@ -21,14 +21,15 @@ tracked as future work for the orisium protocol design phase.
 The verifier does not fully bind the top bits of the 4 entries of the
 basis-change matrix `mat_Bchall_can_to_B_chall`:
 
-- **bit 127** of each entry is never checked, and
-- **bit 126** is unbound in some joint configurations of the entries.
+- **bit 127** of each entry is never checked,
+- **bit 126** is unbound in most joint configurations, and
+- **bit 125** is unbound in some configurations.
 
 The free region is a joint property of the 4 entries (the biscalar ladder
 couples them), so the exact acceptance set varies per signature; the
 attack harness (`make test-attacks`) measures it empirically: in practice
-a signature admits on the order of 2⁴…2⁸ accepted mutants, all of them
-flips inside the top two bits of the matrix entries.
+a signature admits on the order of 2⁴…2¹² accepted mutants, all of them
+flips inside the top three bits of the matrix entries.
 
 The canonical check bounds entries by
 `2^(SQIsign_response_length + HD_extra_torsion − backtracking)` (128 bits
@@ -76,6 +77,16 @@ KATs (including the implicit-rejection negative vectors) for ML-KEM-512,
 ML-KEM-768 and ML-KEM-1024; see `mlkem/bench_mlkem.c`.  Decapsulation is
 constant-time with respect to the ciphertext comparison and the implicit
 rejection path.
+
+Ciphertext malleability: like every KEM, ML-KEM ciphertexts are not
+authenticated — a modified ciphertext is accepted by `decaps` and yields a
+*different, unrelated* shared secret (implicit rejection, `J(z || c)`).
+This is the intended FIPS 203 behavior, not a vulnerability.  The
+security-relevant property — that no mutation ever reproduces the
+original shared secret — is tested empirically by `bench_mlkem`
+(exhaustive single-bit-flip sweep over the whole ciphertext: 0 leaks for
+all parameter sets).  Applications that need tamper detection must use
+the shared secret with a MAC/AEAD (standard KEM usage).
 
 ## 4. Reporting
 

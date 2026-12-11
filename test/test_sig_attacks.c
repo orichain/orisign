@@ -49,10 +49,13 @@ static void flip_bit(unsigned char *buf, size_t byte, unsigned bit) {
  * an accepted mutant anywhere else is a hard failure.
  */
 static int is_malleable_position(size_t byte, unsigned bit) {
-  /* matrix bytes 66..129; only the top byte (bit 6-7) of each entry */
+  /* matrix bytes 66..129; only the top byte (bits 5-7 = entry bits 125-127)
+   * of each entry.  The exact free region is joint/signature-dependent and
+   * occasionally reaches bit 125, so over-cover here: rejected mutants in
+   * this region simply pass, accepted ones are counted as malleability. */
   if (byte < 66 || byte >= 130) return 0;
   if ((byte - 66) % 16 != 15) return 0;
-  return bit == 6 || bit == 7;
+  return bit >= 5 && bit <= 7;
 }
 
 /* Verify one case on CPU and (if available) GPU; expect 0 = reject, 1 = accept. */

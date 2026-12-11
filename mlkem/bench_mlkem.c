@@ -135,6 +135,33 @@ static int roundtrip(kat_ctx *k, int iters) {
   return ok;
 }
 
+/* Ciphertext malleability sweep: flipping ANY single bit of the ciphertext
+ * must never reproduce the original shared secret (implicit rejection).
+ * The ciphertext itself is expected to be accepted by decaps — that is the
+ * intended KEM behavior — but the resulting secret must always differ. */
+static int ct_malleability_sweep(kat_ctx *k) {
+  unsigned char ek[3168], dk[3168], ct[1568], ss1[32], ss2[32];
+  k->keypair(ek, dk);
+  k->encaps(ct, ss1, ek);
+
+  int bad = 0, total = 0;
+  for (int i = 0; i < k->ct_bytes; i++) {
+    for (int bit = 0; bit < 8; bit++) {
+      unsigned char mutated[1568];
+      memcpy(mutated, ct, (size_t)k->ct_bytes);
+      mutated[i] ^= (unsigned char)(1u << bit);
+      k->decaps(ss2, mutated, dk);
+      total++;
+      if (memcmp(ss1, ss2, 32) == 0) {
+        printf("  MUTATION LEAK: ct byte %d bit %d produced the original ss\n", i, bit);
+        bad++;
+      }
+    }
+  }
+  printf("  ct bit-flip sweep: %d mutations, %d leaked the shared secret\n", total, bad);
+  return bad == 0;
+}
+
 static void bench(kat_ctx *k) {
   unsigned char ek[3168], dk[3168], ct[1568], ss[32];
   const int N = 200;
@@ -182,6 +209,11 @@ int main(void) {
 
     printf("  Roundtrip + implicit rejection (x100):\n");
     r = roundtrip(&ctxs[i], 100);
+    printf("    -> %s\n", r ? "PASS" : "FAIL");
+    all_ok &= r;
+
+    printf("  Ciphertext malleability sweep:\n");
+    r = ct_malleability_sweep(&ctxs[i]);
     printf("    -> %s\n", r ? "PASS" : "FAIL");
     all_ok &= r;
 
