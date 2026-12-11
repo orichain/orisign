@@ -3,6 +3,25 @@
 
 #include "orisign.h"
 #include "types.h"
+#include "mlkem/mlkem.h"
+#include "gpu/gpu_verify.h"
+
+/*
+ * orisign public API — single entry point for:
+ *
+ *   SIG : SQIsign (level 1) isogeny-based signatures
+ *         sqisign_keypair / sqisign_sign / sqisign_verify   (CPU)
+ *         orisign_gpu_verify / orisign_gpu_verify_batch     (CUDA, optional)
+ *
+ *   KEM : ML-KEM (FIPS 203) key encapsulation
+ *         mlkem{512,768,1024}_keypair / _encaps / _decaps   (and _derand
+ *         variants for testing)
+ *
+ * The GPU functions are declared unconditionally; they simply fail when no
+ * CUDA device is available (see gpu/gpu_verify.h), so this header builds
+ * and links everywhere, including OpenBSD.
+ */
+
 #define CRYPTO_SECRETKEYBYTES 353
 #define CRYPTO_PUBLICKEYBYTES 65
 #define CRYPTO_BYTES 148

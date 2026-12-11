@@ -9,7 +9,10 @@ int main () {
   unsigned char pk2[CRYPTO_PUBLICKEYBYTES];
   unsigned char sk2[CRYPTO_SECRETKEYBYTES];
   unsigned long long siglen;
-  typedef unsigned char sig_t[CRYPTO_BYTES];
+  /* sqisign_sign() returns signature || message: buffer must hold
+   * CRYPTO_BYTES + mlen (upstream allocated only CRYPTO_BYTES and
+   * overflowed the stack when the message did not fit). */
+  typedef unsigned char sig_t[CRYPTO_BYTES + 4096];
 
   sqisign_keypair(pk, sk);
   sqisign_keypair(pk2, sk2);

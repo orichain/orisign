@@ -10,3 +10,13 @@ fc-cache.core
 test/test_orisign
 test/test_attack
 
+# build artifacts (libraries/binaries produced by the top-level Makefile)
+liborisign.a
+bench_mlkem
+bench_gpu_verify
+
+# CUDA build artifacts
+gpu/*.o
+
+# OpenBSD test artifacts (only used inside the compatibility VM, not committed)
+/tmp/

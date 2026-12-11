@@ -1,18 +1,143 @@
-```text
-SK : 8B3ED7FE55546F3BAEF8F2EDBD34586F3CFD60CF7F5A5CA9769EA3079B40D20087A112AE8F7D05E884B3128129A5D196DD52D01DD9E0C4CD9C2CAC65CED0EC04112F4AE0E940EB2FB8692479663B292A0AAF00000000000000000000000000000084D7E8430136F84EE05E9EEFC765C3636CFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFAF574A10818DA22BC2E4D195F2BE99C644FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000000000000000000000000000000000000000000000000000000000000000DD0ED6824DE98F74954BDB80E292D4A4287710C453AE9352E965482FC1DEEB00B6658FB8FF67FE429E5162A426EBC23CFC3E481D5F7017CFB02090F7E46F00003D62DA32A158804C619A07918DAF408FBE91D6BC06E5E8DA5CA1DB4296CB250069D43BABE2261357B87DB4275D2E77BCC6EEA6C96ED9D965EAA69C43F61A8100
-PK : 8B3ED7FE55546F3BAEF8F2EDBD34586F3CFD60CF7F5A5CA9769EA3079B40D20087A112AE8F7D05E884B3128129A5D196DD52D01DD9E0C4CD9C2CAC65CED0EC0411
-SIG: 7A28A55DABF2BC9012DC95232B650F79E1DC3AA9F4FEA1E7B97CCA961059E40304E958B374C988ED59FE1D7F7199E991C3992E785ADF7834F3B5DB059B9129010000FFEB50A88DC83157F5E8AFAFDD75F5906088817FED3137F68FDFA6525F900EF2EB24F6286C8FAA5E5DFBCDA460159CF47128E3084C69AF879893A6FE5C440D02FA659C4D23295A0295EC929BF76F05020202
-SIG: 1EDD07CC3AB6EBEC27174F5473C80FD03ECB44EA9CC8BDA0E5D412EBF5216001EFF4F64D826992DF2BA92E03F7068CF555998D25E410C9BA7A642A89110EF3000001A7C58741C3FD966C95565D4BA9F8D5DD1A11827E61A5F6043BEBAAC7B47DF9898B5337464609D75719C25713DB678AD5B85ACF8A75D6A5DAC16124DA6EA30B8E0A88E651D11B39283AD4E6AF4BF9CF03020B
+# orisign
 
-=== SIGN PROFILING ===
-Total time     : 6895.949 ms
-Avg per sign   : 68959.493 us
-Sign per sec   : 14.50 ops/sec
-Success        : 100/100
+Post-quantum cryptography toolkit built around **SQIsign (level 1)** — the
+isogeny-based signature scheme — extended with:
 
-=== VRF PROFILING ===
-Total time     : 358.631 ms
-Avg per vrf    : 3586.309 us
-Vrf per sec    : 278.84 ops/sec
-Success        : 100/100
+- **GPU-accelerated batch verification** (CUDA). A bit-exact port of the
+  SQIsign verifier that runs one signature per CUDA thread, giving large
+  throughput gains when verifying many signatures (e.g. by a verifier
+  service, block explorer, or validator).
+- **ML-KEM (FIPS 203)** key encapsulation: ML-KEM-512, ML-KEM-768 and
+  ML-KEM-1024, validated against the official FIPS 203 test vectors
+  (ACVP-converted KATs).
+
+Supported platforms: **Linux (Rocky Linux 10.3)** with CUDA 13.x, and
+**OpenBSD 7.9** (CPU-only parts; the GPU backend is skipped automatically
+when no CUDA toolchain is present).
+
+## Repository layout
+
+| Path     | Contents                                                        |
+|----------|-----------------------------------------------------------------|
+| `*.h/.c` | SQIsign core (arithmetic, EC, theta structures, protocols)      |
+| `api.h`  | unified public API: SQIsign, ML-KEM and GPU verification        |
+| `gpu/`   | CUDA verification backend (kernel + host API + benchmark)       |
+| `mlkem/` | ML-KEM (FIPS 203) implementation, KAT headers, benchmark        |
+
+## Building
+
+### Rocky Linux 10.x / Linux with CUDA
+
+Requirements:
+
+- C compiler (gcc or clang), GNU make
+- GMP development files (`gmp-devel`)
+- CUDA toolkit 12.x/13.x with a compatible NVIDIA driver (optional —
+  without it the GPU backend is skipped)
+
+```sh
+make            # builds liborisign.a  (SQIsign + ML-KEM [+ GPU backend])
+make bench      # builds + runs ML-KEM KAT tests and the GPU verify benchmark
+make orisign    # CPU sign/verify profiling binary
 ```
+
+### OpenBSD 7.9 (CPU-only)
+
+```sh
+doas pkg_add gmp
+make            # liborisign.a  (GPU backend skipped: no CUDA)
+make bench      # runs bench_mlkem (FIPS 203 KAT + roundtrip + benchmark)
+```
+
+### Build variables
+
+| Variable     | Meaning                                            |
+|--------------|----------------------------------------------------|
+| `CC`         | C compiler (default `cc`)                          |
+| `CUDA_PATH`  | CUDA install prefix (default `/usr/local/cuda`)    |
+| `CUDA_ARCH`  | `-gencode` list for the GPU backend                |
+| `CPPFLAGS`   | extra include dirs (`-I/usr/local/include` on BSD) |
+| `LDFLAGS`    | extra lib dirs (`-L/usr/local/lib` on BSD)         |
+
+## GPU verification backend
+
+```c
+#include "gpu/gpu_verify.h"
+
+// one-time (optional, lazy)
+orisign_gpu_init();
+if (!orisign_gpu_available()) { /* fall back to CPU */ }
+
+// verify N signatures in one kernel launch (one thread per signature)
+uint8_t results[N];
+orisign_gpu_verify_batch(&pk, sigs, msgs, msg_lens, N, results);
+
+// single signature
+int ok = orisign_gpu_verify(&sig, &pk, msg, len);
+```
+
+The device code is a bit-exact port of `protocols_verify()`: it consumes the
+same `signature_t` / `public_key_t` POD structs as the CPU verifier (layout
+parity is enforced with `static_assert`) and produces identical
+accept/reject decisions. `bench_gpu_verify` cross-checks GPU results against
+the CPU verifier, including tampered signatures, before benchmarking.
+
+Performance (RTX 2060 SUPER, CUDA 13.3, Rocky Linux 10.3, i5-11400F):
+
+```
+$ ./bench_gpu_verify 2048     # batch size as argument
+...
+Batch size   : 2048 signatures
+Per verify   : 88 us
+Verify/s     : 11390 ops/sec      (CPU: 315 ops/sec single-core)
+
+Batch size   : 16384 signatures
+Verify/s     : 21008 ops/sec      (~67x single-core CPU)
+```
+
+Throughput scales strongly with the batch size (one thread per signature);
+`bench_gpu_verify <N>` picks the batch size.
+
+## ML-KEM (FIPS 203)
+
+```c
+#include "mlkem/mlkem.h"
+
+uint8_t ek[MLKEM768_EK_BYTES], dk[MLKEM768_DK_BYTES];
+uint8_t ct[MLKEM768_CT_BYTES], ss1[32], ss2[32];
+
+mlkem768_keypair(ek, dk);
+mlkem768_encaps(ct, ss1, ek);
+mlkem768_decaps(ss2, ct, dk);
+assert(memcmp(ss1, ss2, 32) == 0);
+```
+
+`mlkem{512,768,1024}_keypair/encaps/decaps` are the randomized APIs;
+`*_keypair_derand(d, z)` and `*_encaps_derand(ek, m)` take explicit
+randomness and exist **for testing only** (FIPS 203 §6 internal functions).
+
+The implementation follows FIPS 203 exactly, including the FIPS-specific
+choices that differ from round-3 Kyber: implicit rejection
+`K' = J(z || c)`, the shared secret taken directly from `G(m || H(ek))`
+(no extra KDF), `PRF_η`-based sampling and plain LSB-first `ByteEncode_d`
+packings. `bench_mlkem` validates keygen/encaps/decaps *and* the negative
+(implicit rejection) vectors against the official KATs for all three
+parameter sets.
+
+## Notes on the SQIsign core
+
+The field is F_p² with p = 5·2²⁴⁸ − 1, in the upstream p255-style
+5×51-bit unsaturated Montgomery representation. The core is upstream
+SQIsign; see `NOTICE` and `LICENSE`.
+
+## Contributing
+
+See `CONTRIBUTING.md` (humans) and `AGENTS.md` (AI agents).
+Commits are made locally; pushing is left to the repository owner.
+
+## License
+
+See `LICENSE`. Third-party components: `fips202.*`, `randombytes.*`
+(PQClean / MIT, see file headers) and the ML-KEM KAT headers in `mlkem/`
+(public-domain NIST ACVP-converted vectors from
+<https://github.com/post-quantum-cryptography/KAT>).

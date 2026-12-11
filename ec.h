@@ -487,7 +487,10 @@ static inline void ec_dbl_iter_4(
     if (n4 != 0) {
       if (curve4->is_A24_computed_and_normalized) {
         assert(fp2_is_one(&curve4->A24.z));
-        xDBL_A24(res4, P3, &curve4->A24, true);
+        /* FIXME(upstream): was P3 (copy-paste bug); fixed to P4. Dead code in
+         * the current sign/verify paths (only ec_dbl_iter_2/3/5 are used),
+         * but kept correct for safety. */
+        xDBL_A24(res4, P4, &curve4->A24, true);
         for (int i = 0; i < n4 - 1; i++) {
           assert(fp2_is_one(&curve4->A24.z));
           xDBL_A24(res4, res4, &curve4->A24, true);
