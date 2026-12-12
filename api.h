@@ -24,9 +24,17 @@
 
 #define CRYPTO_SECRETKEYBYTES 353
 #define CRYPTO_PUBLICKEYBYTES 65
-#define CRYPTO_BYTES 148
+#define CRYPTO_BYTES 164
 
 #define CRYPTO_ALGNAME "SQIsign_lvl1"
+
+/* 128-bit binding of the whole signature (incl. the basis-change matrix):
+ * makes signatures unique — any mutation changes the binding. */
+static inline void sqisign_bind(uint8_t *bind, const signature_t *sig, const unsigned char *pk, const unsigned char *m, size_t mlen) {
+  public_key_t pkt = { 0 };
+  public_key_from_bytes(&pkt, (const char *)pk);
+  compute_bind(bind, sig, &pkt, m, mlen);
+}
 
 static inline int sqisign_keypair(unsigned char *pk, unsigned char *sk) {
   int ret = 0;
@@ -54,6 +62,9 @@ static inline int sqisign_sign(unsigned char *sm, unsigned long long *smlen, con
     goto err;
   }
   signature_to_bytes((char *)sm, &sigt);
+  /* the first CRYPTO_PUBLICKEYBYTES bytes of sk are the public key */
+  sqisign_bind(sigt.bind, &sigt, sk, sm + CRYPTO_BYTES, mlen);
+  memcpy(sm + CRYPTO_BYTES - ORISIGN_BIND_BYTES, sigt.bind, ORISIGN_BIND_BYTES);
   *smlen = CRYPTO_BYTES + mlen;
 err:
   secret_key_finalize(&skt);
@@ -66,6 +77,16 @@ static inline int sqisign_verify(const unsigned char *m, unsigned long long mlen
   signature_t sigt;
   public_key_from_bytes(&pkt, (const char *)pk);
   signature_from_bytes(&sigt, (const char *)sig);
+  /* check the binding first (cheap early reject; also pins the matrix) */
+  {
+    uint8_t expect[ORISIGN_BIND_BYTES];
+    sqisign_bind(expect, &sigt, pk, m, mlen);
+    for (int i = 0; i < ORISIGN_BIND_BYTES; i++) {
+      if (expect[i] != sigt.bind[i]) {
+        return ret;
+      }
+    }
+  }
   ret = !protocols_verify(&sigt, &pkt, m, mlen);
   return ret;
 }

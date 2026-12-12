@@ -34,28 +34,9 @@
 
 static int g_fails = 0;
 static int g_cases = 0;
-static int g_malleable = 0;
 
 static void flip_bit(unsigned char *buf, size_t byte, unsigned bit) {
   buf[byte] ^= (unsigned char)(1u << bit);
-}
-
-/*
- * Signature malleability (see SECURITY.md): the verifier does not fully
- * bind the top bits of the 4 basis-change matrix entries.  The free region
- * is a joint property of the entries (the biscalar ladder couples them),
- * so this harness classifies empirically instead of predicting: an accepted
- * mutant inside the top-bit region of the matrix is counted as malleability;
- * an accepted mutant anywhere else is a hard failure.
- */
-static int is_malleable_position(size_t byte, unsigned bit) {
-  /* matrix bytes 66..129; only the top byte (bits 5-7 = entry bits 125-127)
-   * of each entry.  The exact free region is joint/signature-dependent and
-   * occasionally reaches bit 125, so over-cover here: rejected mutants in
-   * this region simply pass, accepted ones are counted as malleability. */
-  if (byte < 66 || byte >= 130) return 0;
-  if ((byte - 66) % 16 != 15) return 0;
-  return bit >= 5 && bit <= 7;
 }
 
 /* Verify one case on CPU and (if available) GPU; expect 0 = reject, 1 = accept. */
@@ -80,23 +61,16 @@ static void check_case(const char *name, const public_key_t *pkt, const signatur
   }
 }
 
-/* Batch the same cases through the GPU in one launch and cross-check with CPU.
- * `malleable[i]` marks mutants inside the documented malleability region:
- * those may be accepted (counted as findings, not failures). */
+/* Batch the same cases through the GPU in one launch and cross-check with CPU. */
 static void check_batch(const char *name, const public_key_t *pkt, const signature_t *sigs,
-                        const unsigned char *msg, size_t msglen, size_t n, const int *expect,
-                        const int *malleable) {
+                        const unsigned char *msg, size_t msglen, size_t n, const int *expect) {
   g_cases += (int)n;
   uint8_t *cpu = (uint8_t *)malloc(n);
   for (size_t i = 0; i < n; i++) {
     cpu[i] = protocols_verify((signature_t *)&sigs[i], (public_key_t *)pkt, msg, msglen) ? 1 : 0;
     if (cpu[i] != expect[i]) {
-      if (cpu[i] == 1 && malleable && malleable[i]) {
-        g_malleable++; /* documented malleability */
-      } else {
-        printf("  [FAIL] %-58s case %zu CPU got %d expected %d\n", name, i, cpu[i], expect[i]);
-        g_fails++;
-      }
+      printf("  [FAIL] %-58s case %zu CPU got %d expected %d\n", name, i, cpu[i], expect[i]);
+      g_fails++;
     }
   }
   if (orisign_gpu_available()) {
@@ -163,7 +137,6 @@ int main(void) {
   {
     static signature_t muts[SIGMUT_MAX];
     static int expect[SIGMUT_MAX];
-    static int malleable[SIGMUT_MAX];
     for (int i = 0; i < SIGMUT_MAX; i++) {
       unsigned char tmp[CRYPTO_BYTES];
       memcpy(tmp, sigb, CRYPTO_BYTES);
@@ -172,9 +145,8 @@ int main(void) {
       flip_bit(tmp, byte, bit);
       signature_from_bytes(&muts[i], (const char *)tmp);
       expect[i] = 0;
-      malleable[i] = is_malleable_position(byte, bit);
     }
-    check_batch("signature bit-flip mutant", &pkt, muts, (const unsigned char *)msg, msglen, SIGMUT_MAX, expect, malleable);
+    check_batch("signature bit-flip mutant", &pkt, muts, (const unsigned char *)msg, msglen, SIGMUT_MAX, expect);
   }
 
   /* 4. single-bit flips over the public key */
@@ -281,16 +253,18 @@ int main(void) {
   /* 6. component mixing between two valid signatures (different keys) */
   printf("6. component mixing\n");
   {
-    /* pick a second signature whose (backtracking, two_resp_length) differ
-     * from the first one, so mixing lengths is a real mutation */
+    /* pick a second signature whose (backtracking, two_resp_length) and
+     * hints differ from the first one, so mixing is a real mutation */
     int tries;
     for (tries = 0; tries < 24; tries++) {
       sqisign_sign(sigb2, &siglen, (const unsigned char *)msg, msglen, sk2);
       signature_from_bytes(&sig2, (const char *)sigb2);
-      if (sig2.backtracking != sig.backtracking || sig2.two_resp_length != sig.two_resp_length) break;
+      if ((sig2.backtracking != sig.backtracking || sig2.two_resp_length != sig.two_resp_length) &&
+          (sig2.hint_aux != sig.hint_aux || sig2.hint_chall != sig.hint_chall)) break;
     }
-    printf("  (sig2 from pk2: bt=%u/%u two_resp=%u/%u after %d tries)\n",
-           sig.backtracking, sig2.backtracking, sig.two_resp_length, sig2.two_resp_length, tries + 1);
+    printf("  (sig2 from pk2: bt=%u/%u two_resp=%u/%u hints=%u,%u/%u,%u after %d tries)\n",
+           sig.backtracking, sig2.backtracking, sig.two_resp_length, sig2.two_resp_length,
+           sig.hint_aux, sig.hint_chall, sig2.hint_aux, sig2.hint_chall, tries + 1);
 
     signature_t t;
     t = sig; t.E_aux_A = sig2.E_aux_A;
@@ -321,15 +295,14 @@ int main(void) {
       signature_from_bytes(&fuzz[i], (const char *)tmp);
       expect[i] = 0;
     }
-    check_batch("fuzz mutant", &pkt, fuzz, (const unsigned char *)msg, msglen, FUZZ_N, expect, NULL);
+    check_batch("fuzz mutant", &pkt, fuzz, (const unsigned char *)msg, msglen, FUZZ_N, expect);
   }
 
   printf("\n=== ATTACK HARNESS RESULT ===\n");
   printf("cases     : %d\n", g_cases);
   printf("failures  : %d\n", g_fails);
-  printf("malleable : %d accepted mutants (known signature malleability, see SECURITY.md)\n", g_malleable);
   if (g_fails == 0) {
-    printf("ALL NON-MALLEABLE ATTACKS REJECTED\n");
+    printf("ALL ATTACKS REJECTED\n");
     return 0;
   }
   printf("!!! ACCEPTED MUTANTS FOUND — possible vulnerability !!!\n");

@@ -86,18 +86,21 @@ the CPU verifier, including tampered signatures, before benchmarking.
 Performance (RTX 2060 SUPER, CUDA 13.3, Rocky Linux 10.3, i5-11400F):
 
 ```
-$ ./bench_gpu_verify 2048     # batch size as argument
+$ ./bench_gpu_verify 4096     # batch size as argument
 ...
-Batch size   : 2048 signatures
-Per verify   : 88 us
-Verify/s     : 11390 ops/sec      (CPU: 315 ops/sec single-core)
+Batch size   : 4096 signatures
+Verify/s     : 16126 ops/sec       (CPU: ~190 ops/sec single-core)
 
 Batch size   : 16384 signatures
-Verify/s     : 21008 ops/sec      (~67x single-core CPU)
+Verify/s     : 16874 ops/sec       (~89x single-core CPU)
 ```
 
 Throughput scales strongly with the batch size (one thread per signature);
 `bench_gpu_verify <N>` picks the batch size.
+
+Signatures are 164 bytes (`CRYPTO_BYTES`): the 128-bit `bind` field
+(SHAKE256 over pk, message and the signature) makes signatures unique —
+see `SECURITY.md`.
 
 ## ML-KEM (FIPS 203)
 

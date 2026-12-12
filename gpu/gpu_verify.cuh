@@ -50,6 +50,8 @@ __device__ __noinline__ void gpu_hash_to_challenge(uint64_t *scalar, const gpk_t
 
 __device__ __noinline__ int gpu_check_canonical_basis_change_matrix(const gsig_t *sig) {
   int ret = 1;
+  /* Guard: absurd backtracking values would underflow the shift below. */
+  if (sig->backtracking > GPU_SQISIGN_RESPONSE_LENGTH) return 0;
   uint64_t aux[GPU_NWORDS_ORDER];
   for (int i = 0; i < GPU_NWORDS_ORDER; i++) aux[i] = 0;
   aux[0] = 0x1;
@@ -152,8 +154,56 @@ __device__ __noinline__ int gpu_compute_commitment_curve_verify(gec_curve_t *E_c
   return codomain_splits;
 }
 
+__device__ __noinline__ void gpu_pk_to_bytes(unsigned char *out, const gpk_t *pk) {
+  gfp2_t tmp = pk->curve.C;
+  gpu_fp2_inv(&tmp);
+  gfp2_t a;
+  gpu_fp2_mul(&a, &pk->curve.A, &tmp);
+  gpu_fp2_encode(out, &a);
+  out[64] = pk->hint_pk;
+}
+
+__device__ __noinline__ void gpu_sig_prefix_to_bytes(unsigned char *out, const gsig_t *sig) {
+  gpu_fp2_encode(out, &sig->E_aux_A);
+  out[64] = sig->backtracking;
+  out[65] = sig->two_resp_length;
+  size_t nbytes = (GPU_SQISIGN_RESPONSE_LENGTH + 9) / 8;
+  for (int e = 0; e < 4; e++) {
+    memcpy(out + 66 + e * nbytes, sig->mat_Bchall_can_to_B_chall[e >> 1][e & 1], nbytes);
+  }
+  nbytes = GPU_SECURITY_BITS / 8;
+  memcpy(out + 66 + 4 * 16, sig->chall_coeff, nbytes);
+  out[146] = sig->hint_aux;
+  out[147] = sig->hint_chall;
+}
+
+/* Recompute the signature binding (pk || mlen || message || prefix) and
+ * compare with sig->bind — pins every field of the signature. */
+__device__ __noinline__ int gpu_bind_check(const gsig_t *sig, const gpk_t *pk, const unsigned char *m, size_t mlen) {
+  unsigned char pkbytes[65];
+  unsigned char prefix[148];
+  unsigned char lenbuf[8];
+  gpu_pk_to_bytes(pkbytes, pk);
+  gpu_sig_prefix_to_bytes(prefix, sig);
+  for (int i = 0; i < 8; i++) lenbuf[i] = (uint8_t)(mlen >> (8 * i));
+  gpu_shake256ctx ctx;
+  gpu_shake256_inc_init(&ctx);
+  gpu_shake256_inc_absorb(&ctx, pkbytes, 65);
+  gpu_shake256_inc_absorb(&ctx, lenbuf, 8);
+  gpu_shake256_inc_absorb(&ctx, m, mlen);
+  gpu_shake256_inc_absorb(&ctx, prefix, 148);
+  gpu_shake256_inc_finalize(&ctx);
+  unsigned char expect[16];
+  gpu_shake256_inc_squeeze(expect, 16, &ctx);
+  for (int i = 0; i < 16; i++) {
+    if (expect[i] != sig->bind[i]) return 0;
+  }
+  return 1;
+}
+
 __device__ __noinline__ int gpu_protocols_verify(const gsig_t *sig, const gpk_t *pk, const unsigned char *m, size_t l) {
   int verify;
+  if (!gpu_bind_check(sig, pk, m, l)) return 0;
   if (!gpu_check_canonical_basis_change_matrix(sig)) return 0;
   int pow_dim2_deg_resp = GPU_SQISIGN_RESPONSE_LENGTH - (int)sig->two_resp_length - (int)sig->backtracking;
   if (pow_dim2_deg_resp < 0) return 0;
