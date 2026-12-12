@@ -24,11 +24,11 @@
 
 #define CRYPTO_SECRETKEYBYTES 353
 #define CRYPTO_PUBLICKEYBYTES 65
-#define CRYPTO_BYTES 164
+#define CRYPTO_BYTES 180
 
 #define CRYPTO_ALGNAME "SQIsign_lvl1"
 
-/* 128-bit binding of the whole signature (incl. the basis-change matrix):
+/* 256-bit binding of the whole signature (incl. the basis-change matrix):
  * makes signatures unique — any mutation changes the binding. */
 static inline void sqisign_bind(uint8_t *bind, const signature_t *sig, const unsigned char *pk, const unsigned char *m, size_t mlen) {
   public_key_t pkt = { 0 };

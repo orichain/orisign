@@ -26,9 +26,10 @@ mod 2^126 was tested and broke ~80% of honest verifications.
 
 ### The fix
 
-The signature now carries a 128-bit binding
-`bind = SHAKE256(pk ‖ mlen ‖ message ‖ signature-prefix)` (16 bytes
-appended, `CRYPTO_BYTES` = 164).  Both the CPU and the GPU verifier
+The signature now carries a 256-bit binding
+`bind = SHAKE256(pk ‖ mlen ‖ message ‖ signature-prefix)` (32 bytes
+appended, `CRYPTO_BYTES` = 180).  The 256-bit output gives full-strength
+collision/preimage resistance with margin.  Both the CPU and the GPU verifier
 recompute and compare the binding before anything else, so **any** field
 mutation (matrix, hints, challenge, backtracking, ...) changes the binding
 and is rejected.  Signature uniqueness is restored with no extra

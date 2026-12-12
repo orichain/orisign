@@ -664,7 +664,7 @@ static inline int compute_commitment_curve_verify(ec_curve_t *E_com, const ec_ba
 
 /* Size of the serialized signature without the trailing bind field. */
 #define SIGNATURE_PREFIX_BYTES (FP2_ENCODED_BYTES + 2 + 4 * ((SQIsign_response_length + 9) / 8) + (SECURITY_BITS / 8) + 2)
-#define ORISIGN_BIND_BYTES 16
+#define ORISIGN_BIND_BYTES 32
 /* Serialized public key = curve A (fp2-encoded) + hint byte. */
 #define PUBLIC_KEY_BYTES (FP2_ENCODED_BYTES + 1)
 
@@ -792,7 +792,7 @@ static inline char *signature_prefix_to_bytes(char *enc, const signature_t *sig)
   return enc;
 }
 
-/* 128-bit binding of the whole signature (incl. the basis-change matrix):
+/* 256-bit binding of the whole signature (incl. the basis-change matrix):
  * any mutation changes the binding, making signatures unique (no
  * malleability).  Binds pk || mlen || message || signature prefix. */
 static inline void compute_bind(uint8_t *bind, const signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t mlen) {
@@ -814,7 +814,7 @@ static inline void compute_bind(uint8_t *bind, const signature_t *sig, const pub
 
 static inline void signature_to_bytes(char *enc, const signature_t *sig) {
   enc = signature_prefix_to_bytes(enc, sig);
-  memcpy(enc, sig->bind, 16);
+  memcpy(enc, sig->bind, ORISIGN_BIND_BYTES);
 }
 
 static inline void signature_from_bytes(signature_t *sig, const char *enc) {
@@ -831,6 +831,6 @@ static inline void signature_from_bytes(signature_t *sig, const char *enc) {
   enc += nbytes;
   sig->hint_aux = *enc++;
   sig->hint_chall = *enc++;
-  memcpy(sig->bind, enc, 16);
+  memcpy(sig->bind, enc, ORISIGN_BIND_BYTES);
 }
 

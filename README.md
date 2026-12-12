@@ -98,7 +98,7 @@ Verify/s     : 16874 ops/sec       (~89x single-core CPU)
 Throughput scales strongly with the batch size (one thread per signature);
 `bench_gpu_verify <N>` picks the batch size.
 
-Signatures are 164 bytes (`CRYPTO_BYTES`): the 128-bit `bind` field
+Signatures are 180 bytes (`CRYPTO_BYTES`): the 256-bit `bind` field
 (SHAKE256 over pk, message and the signature) makes signatures unique —
 see `SECURITY.md`.
 

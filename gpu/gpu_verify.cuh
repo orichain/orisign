@@ -193,9 +193,9 @@ __device__ __noinline__ int gpu_bind_check(const gsig_t *sig, const gpk_t *pk, c
   gpu_shake256_inc_absorb(&ctx, m, mlen);
   gpu_shake256_inc_absorb(&ctx, prefix, 148);
   gpu_shake256_inc_finalize(&ctx);
-  unsigned char expect[16];
-  gpu_shake256_inc_squeeze(expect, 16, &ctx);
-  for (int i = 0; i < 16; i++) {
+  unsigned char expect[32];
+  gpu_shake256_inc_squeeze(expect, 32, &ctx);
+  for (int i = 0; i < 32; i++) {
     if (expect[i] != sig->bind[i]) return 0;
   }
   return 1;
