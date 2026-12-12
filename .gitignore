@@ -22,3 +22,4 @@ gpu/*.o
 /tmp/
 test_sig_attacks
 test_sig_attacks_asan
+test_forgery

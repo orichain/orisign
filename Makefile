@@ -162,6 +162,20 @@ test-attacks: test_sig_attacks
 	@echo "=== SQIsign signature attack harness ==="
 	@if command -v timeout >/dev/null 2>&1; then timeout 1800 ./test_sig_attacks; else ./test_sig_attacks; fi
 
+ifeq ($(HAVE_CUDA),1)
+test_forgery: test/test_forgery.c $(LIBNAME)
+	$(CC) $(NATIVE_CFLAGS) -O2 $(CPPFLAGS) -I. -Igpu -c test/test_forgery.c -o test/test_forgery.o
+	$(NVCC) $(NVFLAGS) -o $@ test/test_forgery.o -L. -lorisign $(LDFLAGS) -lm -lgmp -lstdc++
+else
+test_forgery: test/test_forgery.c $(LIBNAME)
+	$(CC) $(NATIVE_CFLAGS) -O2 $(CPPFLAGS) -I. -Igpu -o $@ \
+	  test/test_forgery.c -L. -lorisign $(LDFLAGS) -lm -lgmp
+endif
+
+test-forgery: test_forgery
+	@echo "=== SQIsign forgery/transplant test ==="
+	@if command -v timeout >/dev/null 2>&1; then timeout 1800 ./test_forgery; else ./test_forgery; fi
+
 # Sanitizer build of the attack harness (CPU-only: links the GPU stubs).
 # Compiles the sources directly so the instrumented static-inline verify
 # path in the harness translation unit is covered, asserts included.
@@ -175,13 +189,13 @@ test-asan: test_sig_attacks_asan
 	@echo "=== SQIsign signature attack harness (ASan/UBSan) ==="
 	@if command -v timeout >/dev/null 2>&1; then timeout 1800 ./test_sig_attacks_asan; else ./test_sig_attacks_asan; fi
 
-test: bench test-attacks
+test: bench test-attacks test-forgery
 
 # ---------------------------------------------------------------------------
 
 clean:
 	@rm -f *.o mlkem/*.o gpu/*.o $(LIBNAME) \
-	  orisign bench_mlkem bench_gpu_verify test_sig_attacks test_sig_attacks_asan
+	  orisign bench_mlkem bench_gpu_verify test_sig_attacks test_sig_attacks_asan test_forgery
 	@echo "Clean!"
 
 help:
