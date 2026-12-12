@@ -136,7 +136,8 @@ SQIsign; see `NOTICE` and `LICENSE`.
 
 ## Security
 
-See `SECURITY.md` for known findings: SQIsign signature malleability (the
+See `AUDIT.md` (full audit report: scope, findings, test coverage,
+reproducibility, limitations) and `SECURITY.md` for known findings: SQIsign signature malleability (the
 top bits of the basis-change matrix are not fully bound — no forgery, but
 signatures are not canonical) and the denial-of-service fixes applied to
 the verification path. `make test-attacks` runs the attack harness
