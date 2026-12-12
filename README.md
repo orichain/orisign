@@ -24,9 +24,9 @@ no CUDA toolchain is present).
 | Question | Answer |
 |----------|--------|
 | Can a signature be forged from pk + message? | No — forgery is the isogeny problem (EUF-CMA, see below) |
-| Can a valid signature be mutated and still verify? | No — the 256-bit `bind` pins every field |
+| Can a valid signature be mutated and still verify? | No — the 256-bit `bind` plus a canonical bound on the matrix entries pin every field, including against an attacker who recomputes the (public) binding |
 | Can a modified ML-KEM ciphertext yield the same shared secret? | No — FIPS 203 implicit rejection (tested: 27 392 mutations, 0 leaks) |
-| Can malformed input crash the verifier? | No — the found DoS paths are fixed and swept by the harness |
+| Can malformed input crash or hang the verifier? | No — length/NULL/canonical-encoding checks at the byte API, bounded basis searches on CPU and GPU, and end-to-end attack + sanitizer harnesses |
 
 The full picture — what was audited, what was found, what is assumed and
 what is out of scope — is in **`AUDIT.md`**; known findings and their
@@ -57,7 +57,8 @@ Requirements: C compiler (gcc or clang), GNU make, GMP development files
 ```sh
 make               # builds liborisign.a (SQIsign + ML-KEM [+ GPU object])
 make bench         # ML-KEM KAT tests + GPU verify cross-check/benchmark
-make test-attacks  # signature attack harness (3584 cases, CPU vs GPU)
+make test-attacks  # signature attack harness (5832 cases, CPU vs GPU)
+make test-asan     # same harness under ASan/UBSan with leak check (CPU)
 make orisign       # CPU sign/verify profiling binary
 make test          # bench + test-attacks
 ```
@@ -164,7 +165,8 @@ for exact commands).
 
 | Suite | Result |
 |-------|--------|
-| `test_sig_attacks` (3584 cases/run, CPU vs GPU bit-exact) | 0 accepted mutants — single-bit sweeps over the whole 180-byte signature and 65-byte pk, 200 random garbage signatures, exhaustive 256-value sweeps of every small field, forgery/cross-key/component-mixing, boundary probes, 500 fuzz mutants |
+| `test_sig_attacks` (5832 cases/run, CPU vs GPU bit-exact) | 0 accepted mutants — exhaustive sig/pk bit flips through `protocols_verify()` *and* the public byte API, siglen/NULL misuse, bind-recomputing attacker (top-bit patterns, transplants), non-canonical Fp encodings, message edge cases, GPU batch-API robustness, adversarial curves with recomputed bind, 200 garbage signatures, 256-value small-field sweeps, forgery/cross-key/component-mixing, boundary probes, 500 fuzz mutants |
+| `test_sig_attacks_asan` (`make test-asan`) | ASan+UBSan+leak-check run of the harness (CPU): clean |
 | `bench_mlkem` | official FIPS 203 KATs (all 3 parameter sets, incl. implicit rejection) + roundtrip + 27 392-mutation ciphertext sweep (0 shared-secret leaks) |
 | `bench_gpu_verify` | CPU/GPU cross-check + throughput |
 | `orisign` | 100/100 sign → verify |

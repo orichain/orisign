@@ -21,3 +21,4 @@ gpu/*.o
 # OpenBSD test artifacts (only used inside the compatibility VM, not committed)
 /tmp/
 test_sig_attacks
+test_sig_attacks_asan

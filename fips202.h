@@ -13,39 +13,43 @@
 #define PQC_SHAKEINCCTX_BYTES (sizeof(uint64_t)*26)
 #define PQC_SHAKECTX_BYTES (sizeof(uint64_t)*25)
 
-// Context for incremental API
+// Context for incremental API. The Keccak state is INLINE storage:
+// initializing a context performs no allocation (and cannot fail or
+// leak if the caller forgets a release call). This header previously
+// heap-allocated the state on every init, which leaked ~200 bytes per
+// SHAKE call on the verify path and exited the process on OOM.
 typedef struct {
-    uint64_t *ctx;
+    uint64_t ctx[26];
 } shake128incctx;
 
 // Context for non-incremental API
 typedef struct {
-    uint64_t *ctx;
+    uint64_t ctx[25];
 } shake128ctx;
 
 // Context for incremental API
 typedef struct {
-    uint64_t *ctx;
+    uint64_t ctx[26];
 } shake256incctx;
 
 // Context for non-incremental API
 typedef struct {
-    uint64_t *ctx;
+    uint64_t ctx[25];
 } shake256ctx;
 
 // Context for incremental API
 typedef struct {
-    uint64_t *ctx;
+    uint64_t ctx[26];
 } sha3_256incctx;
 
 // Context for incremental API
 typedef struct {
-    uint64_t *ctx;
+    uint64_t ctx[26];
 } sha3_384incctx;
 
 // Context for incremental API
 typedef struct {
-    uint64_t *ctx;
+    uint64_t ctx[26];
 } sha3_512incctx;
 
 /* Initialize the state and absorb the provided input.

@@ -199,7 +199,7 @@ err:
 
 static inline int ibz_rand_interval_i(ibz_t *rand, int32_t a, int32_t b) {
   uint32_t diff, mask;
-  int32_t rand32;
+  int32_t rand32 = 0;
   if (!(a >= 0 && b >= 0 && b > a)) {
     printf("a = %d b = %d\n", a, b);
   }
@@ -208,7 +208,7 @@ static inline int ibz_rand_interval_i(ibz_t *rand, int32_t a, int32_t b) {
   mask = (1 << (32 - __builtin_clz((uint32_t)diff))) - 1;
   assert(mask >= diff && mask < 2 * diff);
   do {
-    randombytes((unsigned char *)&rand32, sizeof(rand32));
+    if (randombytes((unsigned char *)&rand32, sizeof(rand32)) != 0) return 0;
     rand32 &= mask;
   } while (rand32 > (int32_t)diff);
   rand32 += a;

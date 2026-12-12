@@ -92,6 +92,14 @@ static inline uint64_t mp_shiftr(uint64_t *x, const unsigned int shift, const un
 }
 
 static inline void mp_shiftl(uint64_t *x, const unsigned int shift, const unsigned int nwords) {
+  /* shift == 0 would make SHIFTL shift by RADIX (UB); shift >= RADIX
+   * shifts everything out. Both are reachable from the canonical-matrix
+   * bound when backtracking == SQIsign_response_length. */
+  if (shift == 0) return;
+  if (shift >= RADIX) {
+    for (unsigned int i = 0; i < nwords; i++) x[i] = 0;
+    return;
+  }
   for (int i = nwords - 1; i > 0; i--) {
     SHIFTL(x[i], x[i - 1], shift, x[i], RADIX);
   }

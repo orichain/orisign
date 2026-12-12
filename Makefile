@@ -156,9 +156,24 @@ ifeq ($(HAVE_CUDA),1)
 	./bench_gpu_verify
 endif
 
+# Wall-clock guard so a hang in any adversarial-search path fails the
+# harness instead of blocking CI forever (skipped when timeout is absent).
 test-attacks: test_sig_attacks
 	@echo "=== SQIsign signature attack harness ==="
-	./test_sig_attacks
+	@if command -v timeout >/dev/null 2>&1; then timeout 1800 ./test_sig_attacks; else ./test_sig_attacks; fi
+
+# Sanitizer build of the attack harness (CPU-only: links the GPU stubs).
+# Compiles the sources directly so the instrumented static-inline verify
+# path in the harness translation unit is covered, asserts included.
+ASAN_CC := $(shell command -v clang >/dev/null 2>&1 && echo clang || echo $(CC))
+test_sig_attacks_asan: test/test_sig_attacks.c globals.c fips202.c randombytes.c mlkem/mlkem.c gpu/gpu_stubs.c
+	$(ASAN_CC) -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  -I. -Igpu -o $@ test/test_sig_attacks.c globals.c fips202.c randombytes.c \
+	  gpu/gpu_stubs.c mlkem/mlkem.c -lm -lgmp
+
+test-asan: test_sig_attacks_asan
+	@echo "=== SQIsign signature attack harness (ASan/UBSan) ==="
+	@if command -v timeout >/dev/null 2>&1; then timeout 1800 ./test_sig_attacks_asan; else ./test_sig_attacks_asan; fi
 
 test: bench test-attacks
 
@@ -166,7 +181,7 @@ test: bench test-attacks
 
 clean:
 	@rm -f *.o mlkem/*.o gpu/*.o $(LIBNAME) \
-	  orisign bench_mlkem bench_gpu_verify
+	  orisign bench_mlkem bench_gpu_verify test_sig_attacks test_sig_attacks_asan
 	@echo "Clean!"
 
 help:

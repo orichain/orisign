@@ -128,6 +128,24 @@ static inline uint32_t fp_decode(fp_t *d, const void *src) {
   return (uint32_t)res;
 }
 
+/* Canonical Fp encoding check: the 32-byte little-endian integer must be
+ * < p = 5*2^248 - 1 (LE bytes: 0..30 = 0xFF, byte 31 = 0x04).
+ * fp_decode discards its status here and maps values >= p inconsistently
+ * (zero or a partially reduced residue), so parsers at the byte boundary
+ * MUST reject non-canonical encodings instead of decoding them. */
+static inline int fp_encoding_is_canonical(const unsigned char *enc) {
+  if (enc[31] > 0x04) return 0;
+  if (enc[31] < 0x04) return 1;
+  for (int i = 0; i < 31; i++) {
+    if (enc[i] != 0xFF) return 1;
+  }
+  return 0; /* encoding == p exactly */
+}
+
+static inline int fp2_encoding_is_canonical(const unsigned char *enc) {
+  return fp_encoding_is_canonical(enc) && fp_encoding_is_canonical(enc + FP_ENCODED_BYTES);
+}
+
 static inline unsigned char add_carry(unsigned char cc, uint64_t a, uint64_t b, uint64_t *d) {
   __uint128_t t = (__uint128_t)a + (__uint128_t)b + cc;
   *d = (uint64_t)t;

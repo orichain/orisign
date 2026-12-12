@@ -354,7 +354,7 @@ static inline int compute_challenge_codomain_signature(const signature_t *sig, s
 #if DEBUG_MODINV
         __FILE__, __LINE__, 
 #endif
-        &phi_chall.kernel, E_chall, phi_chall.length));
+        &phi_chall.kernel, &phi_chall.curve, phi_chall.length));
   if (ec_eval_even(
 #if DEBUG_MODINV
         __FILE__, __LINE__, 
@@ -419,8 +419,37 @@ static inline void compute_and_set_basis_change_matrix(signature_t *sig, const e
   ibz_mat_2x2_finalize(&mat_Baux2_to_Baux2_can);
 }
 
+/* Defined below; forward-declared so the signer can canonicalize and
+ * self-verify its output before returning it. */
+static inline void compute_bind(uint8_t *bind, const signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t mlen);
+static inline int protocols_verify(signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t l);
+
+/* Clear the two free top bits (f-1 and f-2, f = 128-backtracking) of every
+ * basis-change matrix entry and check that the result still verifies.
+ * Bit f-1 toggles always verify (any subset, any signature); bit f-2
+ * toggles verify for a signature-dependent subspace, so clearing it only
+ * sometimes stays inside the equivalence class. When it does not, the
+ * caller retries with a fresh commitment — the emitted signature is then
+ * the unique class member with all entries < 2^(f-2), and any
+ * bind-recomputing mutation of the top bits is rejected by
+ * check_canonical_basis_change_matrix (mirrored on GPU). */
+static inline int canonicalize_and_check_signature(signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t l) {
+  int f = SQIsign_response_length + HD_extra_torsion - (int)sig->backtracking;
+  if (f < 2) return 0;
+  for (int i = 0; i < 2; i++) {
+    for (int j = 0; j < 2; j++) {
+      for (int b = f - 2; b <= f - 1; b++) {
+        sig->mat_Bchall_can_to_B_chall[i][j][b >> 6] &= ~(1ULL << (b & 63));
+      }
+    }
+  }
+  compute_bind(sig->bind, sig, pk, m, l);
+  return protocols_verify(sig, pk, m, l);
+}
+
 static inline int protocols_sign(signature_t *sig, const public_key_t *pk, secret_key_t *sk, const unsigned char *m, size_t l) {
   int ret = 0;
+  int canon_attempts = 0;
   int reduced_order = 0;
   uint_fast8_t pow_dim2_deg_resp;
   assert(SQIsign_response_length <= (intmax_t)UINT_FAST8_MAX);
@@ -439,6 +468,10 @@ static inline int protocols_sign(signature_t *sig, const public_key_t *pk, secre
   ec_curve_init(&Ecom_Eaux.E1);
   ec_curve_init(&Ecom_Eaux.E2);
   ec_curve_t E_chall = sk->curve;
+  int retry_canon = 0;
+  do {
+    retry_canon = 0;
+    ret = 0;
   while (!ret) {
     ret = commit(&Ecom_Eaux.E1, &Ecom_Eaux.B1, &lideal_commit);
     if (!ret) {
@@ -492,6 +525,15 @@ static inline int protocols_sign(signature_t *sig, const public_key_t *pk, secre
   }
   set_aux_curve_signature(sig, &Eaux2_Echall2.E1);
   compute_and_set_basis_change_matrix(sig, &Eaux2_Echall2.B1, &Eaux2_Echall2.B2, &Eaux2_Echall2.E1, &E_chall, reduced_order);
+  if (!canonicalize_and_check_signature(sig, pk, m, l)) {
+    /* Clearing bit f-2 left the equivalence class: retry with a fresh
+     * commitment (expected a handful of attempts). The attempt cap only
+     * guards against pathological loops; exceeding it fails signing
+     * closed instead of emitting a non-canonical signature. */
+    ret = 0;
+    if (++canon_attempts < 64) retry_canon = 1;
+  }
+  } while (retry_canon);
   quat_alg_elem_finalize(&resp_quat);
   quat_left_ideal_finalize(&lideal_commit);
   quat_left_ideal_finalize(&lideal_com_resp);
@@ -509,7 +551,14 @@ static inline int check_canonical_basis_change_matrix(const signature_t *sig) {
   scalar_t aux;
   memset(aux, 0, NWORDS_ORDER * sizeof(uint64_t));
   aux[0] = 0x1;
-  multiple_mp_shiftl(aux, SQIsign_response_length + HD_extra_torsion - (int)sig->backtracking, NWORDS_ORDER);
+  /* Canonical entries must be < 2^(f-2) with f = 128 - backtracking.
+   * The top two used bits (f-1 and f-2) are NOT pinned by the rest of the
+   * verification: toggling bit f-1 of any entries, and signature-dependent
+   * patterns at bit f-2, leave the theta-chain checks invariant (the
+   * residual malleability class). Requiring both bits zero removes those
+   * free directions; the signer canonicalizes into this range and
+   * self-verifies before emitting (see canonicalize_and_check_signature). */
+  multiple_mp_shiftl(aux, SQIsign_response_length + HD_extra_torsion - 2 - (int)sig->backtracking, NWORDS_ORDER);
   for (int i = 0; i < 2; i++) {
     for (int j = 0; j < 2; j++) {
       if (mp_compare(aux, sig->mat_Bchall_can_to_B_chall[i][j], NWORDS_ORDER) <= 0) {
@@ -675,10 +724,12 @@ static inline int protocols_verify(signature_t *sig, const public_key_t *pk, con
   /* binding check: pins every field (matrix, hints, challenge, ...) */
   {
     uint8_t expect[ORISIGN_BIND_BYTES];
+    uint8_t diff = 0;
     compute_bind(expect, sig, pk, m, l);
     for (int i = 0; i < ORISIGN_BIND_BYTES; i++) {
-      if (expect[i] != sig->bind[i]) return 0;
+      diff |= (uint8_t)(expect[i] ^ sig->bind[i]);
     }
+    if (diff != 0) return 0;
   }
   if (!check_canonical_basis_change_matrix(sig)) return 0;
   int pow_dim2_deg_resp = SQIsign_response_length - (int)sig->two_resp_length - (int)sig->backtracking;
@@ -687,7 +738,11 @@ static inline int protocols_verify(signature_t *sig, const public_key_t *pk, con
   if (!ec_curve_verify_A(&(pk->curve).A)) return 0;
   ec_curve_t E_aux;
   if (!ec_curve_init_from_A(&E_aux, &sig->E_aux_A)) return 0;
-  assert(fp2_is_one(&pk->curve.C) == 0xFFFFFFFF && !pk->curve.is_A24_computed_and_normalized);
+  /* Runtime check (not assert): pk is attacker-controlled at this API
+   * level, and an unnormalized curve must reject, never abort the process
+   * in assert-enabled builds. The A24 flag is normalized downstream by
+   * compute_challenge_verify, so it is not part of the acceptance rule. */
+  if (!fp2_is_one(&pk->curve.C)) return 0;
   ec_curve_t E_chall;
   if (!compute_challenge_verify(&E_chall, sig, &pk->curve, pk->hint_pk)) {
     return 0;
@@ -743,7 +798,10 @@ static inline void secret_key_to_bytes(char *enc, const secret_key_t *sk, const 
   enc = ibz_to_bytes(enc, &sk->mat_BAcan_to_BA0_two[1][1], TORSION_2POWER_BYTES, false);
 }
 
-static inline void secret_key_from_bytes(secret_key_t *sk, public_key_t *pk, const char *enc) {
+/* Returns 1 if the encoded key (including the canonical-basis hint) is
+ * usable, 0 otherwise. Callers signing with untrusted/corrupt key bytes
+ * must check this instead of signing with a garbage basis. */
+static inline int secret_key_from_bytes(secret_key_t *sk, public_key_t *pk, const char *enc) {
   enc = public_key_from_bytes(pk, enc);
   ibz_t norm;
   ibz_init(&norm);
@@ -767,7 +825,7 @@ static inline void secret_key_from_bytes(secret_key_t *sk, public_key_t *pk, con
       __FILE__, __LINE__, 
 #endif
       &sk->curve);
-  ec_curve_to_basis_2f_from_hint(
+  return ec_curve_to_basis_2f_from_hint(
 #if DEBUG_MODINV
       __FILE__, __LINE__, 
 #endif

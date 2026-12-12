@@ -587,34 +587,40 @@ __device__ __noinline__ uint32_t gpu_is_on_curve(const gfp2_t *x, const gec_curv
   return gpu_fp2_is_square(&t0);
 }
 
-__device__ uint8_t gpu_find_nA_x_coord(gfp2_t *x, gec_curve_t *curve, const uint8_t start) {
-  uint8_t n = start;
+/* Bounded, fail-closed mirror of find_nA_x_coord (ec.h). The previous
+ * version incremented a uint8_t counter without a cap: on an adversarial
+ * curve it wrapped around and looped forever inside the kernel. */
+__device__ int gpu_find_nA_x_coord(gfp2_t *x, gec_curve_t *curve, const uint8_t start, uint8_t *hint_out) {
+  uint16_t n = start;
   if (n == 1) {
     gpu_fp2_copy(x, &curve->A);
   } else {
-    gpu_fp2_mul_small(x, &curve->A, n);
+    gpu_fp2_mul_small(x, &curve->A, (uint32_t)n);
   }
-  while (!gpu_is_on_curve(x, curve)) {
+  while (!gpu_is_on_curve(x, curve) && n < 4096) {
     gpu_fp2_add(x, x, &curve->A);
     n++;
   }
-  uint8_t hint = n < 128 ? n : 0;
-  return hint;
+  if (!gpu_is_on_curve(x, curve)) return 0;
+  *hint_out = n < 128 ? (uint8_t)n : 0;
+  return 1;
 }
 
-__device__ uint8_t gpu_find_nqr_factor(gfp2_t *x, gec_curve_t *curve, const uint8_t start) {
-  uint8_t hint;
+__device__ int gpu_find_nqr_factor(gfp2_t *x, gec_curve_t *curve, const uint8_t start, uint8_t *hint_out) {
   uint32_t found = 0;
   uint16_t n = start;
   bool qr_b = 1;
   uint64_t b[5], tmp[5];
   gfp2_t z, t0, t1;
-  do {
-    while (qr_b) {
+  /* Mirror of find_nqr_factor (ec.h): n grows monotonically and the search
+   * fails closed at the cap instead of spinning (or wrapping) forever. */
+  while (!found && n <= 4096) {
+    while (qr_b && n <= 4096) {
       gpu_fp_set_small(tmp, (uint32_t)n * n + 1);
       qr_b = (bool)gpu_fp_is_square(tmp);
       n++;
     }
+    if (n > 4096) break;
     gpu_fp_set_small(b, (uint32_t)n - 1);
     gpu_fp2_set_zero(&t0);
     gpu_fp2_set_one(&z);
@@ -626,13 +632,14 @@ __device__ uint8_t gpu_find_nqr_factor(gfp2_t *x, gec_curve_t *curve, const uint
     gpu_fp2_sub(&t0, &t0, &t1);
     found = !gpu_fp2_is_square(&t0);
     qr_b = 1;
-  } while (!found);
+  }
+  if (!found) return 0;
   gpu_fp2_copy(x, &z);
   gpu_fp2_inv(x);
   gpu_fp2_mul(x, x, &curve->A);
   gpu_fp2_neg(x, x);
-  hint = n <= 128 ? n - 1 : 0;
-  return hint;
+  *hint_out = n <= 128 ? (uint8_t)(n - 1) : 0;
+  return 1;
 }
 
 __device__ __noinline__ int gpu_ec_curve_to_basis_2f_from_hint(gec_basis_t *PQ2, gec_curve_t *curve, int f, const uint8_t hint) {
@@ -644,10 +651,13 @@ __device__ __noinline__ int gpu_ec_curve_to_basis_2f_from_hint(gec_basis_t *PQ2,
   uint8_t hint_P = hint >> 1;
   gec_point_t P, Q;
   if (!hint_P) {
+    uint8_t search_hint = 0;
     if (!hint_A) {
-      gpu_find_nA_x_coord(&P.x, curve, 128);
+      /* Mirror of ec.h: a square A with a non-square hint is tampered input. */
+      if (gpu_fp2_is_square(&curve->A)) return 0;
+      if (!gpu_find_nA_x_coord(&P.x, curve, 128, &search_hint)) return 0;
     } else {
-      gpu_find_nqr_factor(&P.x, curve, 128);
+      if (!gpu_find_nqr_factor(&P.x, curve, 128, &search_hint)) return 0;
     }
   } else {
     if (!hint_A) {

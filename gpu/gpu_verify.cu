@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 
 #include <cuda_runtime.h>
 
@@ -107,6 +108,10 @@ int orisign_gpu_verify_batch(const public_key_t *pk, const signature_t *sigs,
   if (pk == NULL || sigs == NULL || msgs == NULL || msg_lens == NULL || results == NULL) {
     return -1;
   }
+  /* Reject batch sizes whose allocation/offset arithmetic could overflow
+   * size_t ((n+1) offsets, n signatures) before allocating anything. */
+  if (n > ((size_t)-1 - 1) / sizeof(size_t)) return -1;
+  if (n > ((size_t)-1) / sizeof(gsig_t)) return -1;
 
   int ret = -1;
   gpk_t *d_pk = NULL;
@@ -130,6 +135,7 @@ int orisign_gpu_verify_batch(const public_key_t *pk, const signature_t *sigs,
     if (msg_lens[i] > GPU_VERIFY_MAX_MSG_LEN || (msgs[i] == NULL && msg_lens[i] > 0)) {
       goto out;
     }
+    if (msg_lens[i] > (size_t)-1 - total) goto out;
     total += msg_lens[i];
     h_offsets[i + 1] = total;
   }
@@ -138,7 +144,7 @@ int orisign_gpu_verify_batch(const public_key_t *pk, const signature_t *sigs,
     goto out;
   }
   for (size_t i = 0; i < n; i++) {
-    memcpy(h_msgbuf + h_offsets[i], msgs[i], msg_lens[i]);
+    if (msg_lens[i] > 0) memcpy(h_msgbuf + h_offsets[i], msgs[i], msg_lens[i]);
   }
 
   if (cudaMalloc(&d_pk, sizeof(gpk_t)) != cudaSuccess) goto out;
@@ -153,6 +159,7 @@ int orisign_gpu_verify_batch(const public_key_t *pk, const signature_t *sigs,
   if (cudaMemcpy(d_offsets, h_offsets, (n + 1) * sizeof(size_t), cudaMemcpyHostToDevice) != cudaSuccess) goto out;
 
   blocks = (n + GPU_VERIFY_BLOCK - 1) / GPU_VERIFY_BLOCK;
+  if (blocks > (size_t)UINT_MAX) goto out;
   orisign_gpu_verify_kernel<<<(unsigned int)blocks, GPU_VERIFY_BLOCK>>>(d_pk, d_sigs, d_msgbuf, d_offsets, d_results, n);
   if (cudaGetLastError() != cudaSuccess) {
     goto out;

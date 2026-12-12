@@ -563,11 +563,14 @@ static inline void select_base_change_matrix(basis_change_matrix_t *M, const bas
 }
 
 static inline unsigned char sample_random_index(void) {
-  unsigned char seed_arr[4];
+  unsigned char seed_arr[4] = { 0, 0, 0, 0 };
   uint32_t seed;
   do {
-    randombytes(seed_arr, 4);
-    seed = (seed_arr[0] | (seed_arr[1] << 8) | (seed_arr[2] << 16) | (seed_arr[3] << 24));
+    /* On RNG failure fall back to a zero seed (deterministic index 0):
+     * this only picks a splitting representative during signing, so a
+     * wrong index is harmless, unlike using uninitialized stack bytes. */
+    if (randombytes(seed_arr, 4) != 0) memset(seed_arr, 0, sizeof(seed_arr));
+    seed = ((uint32_t)seed_arr[0] | ((uint32_t)seed_arr[1] << 8) | ((uint32_t)seed_arr[2] << 16) | ((uint32_t)seed_arr[3] << 24));
   } while (seed >= 4294967292U);
   uint32_t secret_index = seed - (((uint64_t)seed * 2863311531U) >> 34) * 6;
   assert(secret_index == seed % 6);

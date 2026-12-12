@@ -33,6 +33,12 @@ __device__ __forceinline__ uint64_t gpu_mp_shiftr(uint64_t *x, const unsigned in
 }
 
 __device__ __forceinline__ void gpu_mp_shiftl(uint64_t *x, const unsigned int shift, const unsigned int nwords) {
+  /* Mirror of mp.h: shift == 0 / >= RADIX would be UB on device too. */
+  if (shift == 0) return;
+  if (shift >= GPU_RADIX) {
+    for (unsigned int i = 0; i < nwords; i++) x[i] = 0;
+    return;
+  }
   for (int i = nwords - 1; i > 0; i--) {
     x[i] = (x[i] << shift) ^ (x[i - 1] >> (GPU_RADIX - shift));
   }

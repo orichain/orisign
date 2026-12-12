@@ -55,7 +55,9 @@ __device__ __noinline__ int gpu_check_canonical_basis_change_matrix(const gsig_t
   uint64_t aux[GPU_NWORDS_ORDER];
   for (int i = 0; i < GPU_NWORDS_ORDER; i++) aux[i] = 0;
   aux[0] = 0x1;
-  gpu_multiple_mp_shiftl(aux, GPU_SQISIGN_RESPONSE_LENGTH + GPU_HD_EXTRA_TORSION - (int)sig->backtracking, GPU_NWORDS_ORDER);
+  /* Mirror of check_canonical_basis_change_matrix (orisign.h): entries
+   * must be < 2^(f-2), f = 128-backtracking (top two bits pinned to zero). */
+  gpu_multiple_mp_shiftl(aux, GPU_SQISIGN_RESPONSE_LENGTH + GPU_HD_EXTRA_TORSION - 2 - (int)sig->backtracking, GPU_NWORDS_ORDER);
   for (int i = 0; i < 2; i++) {
     for (int j = 0; j < 2; j++) {
       if (gpu_mp_compare(aux, sig->mat_Bchall_can_to_B_chall[i][j], GPU_NWORDS_ORDER) <= 0) {
@@ -194,11 +196,12 @@ __device__ __noinline__ int gpu_bind_check(const gsig_t *sig, const gpk_t *pk, c
   gpu_shake256_inc_absorb(&ctx, prefix, 148);
   gpu_shake256_inc_finalize(&ctx);
   unsigned char expect[32];
+  unsigned char diff = 0;
   gpu_shake256_inc_squeeze(expect, 32, &ctx);
   for (int i = 0; i < 32; i++) {
-    if (expect[i] != sig->bind[i]) return 0;
+    diff |= (unsigned char)(expect[i] ^ sig->bind[i]);
   }
-  return 1;
+  return diff == 0;
 }
 
 __device__ __noinline__ int gpu_protocols_verify(const gsig_t *sig, const gpk_t *pk, const unsigned char *m, size_t l) {

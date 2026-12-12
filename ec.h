@@ -1705,41 +1705,46 @@ static inline uint32_t is_on_curve(const fp2_t *x, const ec_curve_t *curve) {
   return fp2_is_square(&t0);
 }
 
-static inline uint8_t find_nA_x_coord(fp2_t *x, ec_curve_t *curve, const uint8_t start) {
-  assert(!fp2_is_square(&curve->A));
+/* Bounded search returning success/failure: an adversarial curve (crafted
+ * pk/signature with a recomputed bind) must fail closed here instead of
+ * hanging the verifier or propagating a garbage point downstream. */
+#define EC_COORD_SEARCH_MAX 4096
+static inline int find_nA_x_coord(fp2_t *x, ec_curve_t *curve, const uint8_t start, uint8_t *hint_out) {
+  if (fp2_is_square(&curve->A)) return 0;
   uint16_t n = start;
   if (n == 1) {
     fp2_copy(x, &curve->A);
   } else {
     fp2_mul_small(x, &curve->A, n);
   }
-  /* Cap the search: for tampered curves this walk may never hit the curve.
-   * On failure the caller gets a garbage point and rejects downstream. */
-  while (!is_on_curve(x, curve) && n < 384) {
+  while (!is_on_curve(x, curve) && n < EC_COORD_SEARCH_MAX) {
     fp2_add(x, x, &curve->A);
     n++;
   }
-  uint8_t hint = n < 128 ? (uint8_t)n : 0;
-  return hint;
+  if (!is_on_curve(x, curve)) return 0;
+  *hint_out = n < 128 ? (uint8_t)n : 0;
+  return 1;
 }
 
-static inline uint8_t find_nqr_factor(
+static inline int find_nqr_factor(
 #if DEBUG_MODINV
     const char *file_name, int line_num,
 #endif
-    fp2_t *x, ec_curve_t *curve, const uint8_t start) {
-  uint8_t hint;
+    fp2_t *x, ec_curve_t *curve, const uint8_t start, uint8_t *hint_out) {
   uint32_t found = 0;
   uint16_t n = start;
   bool qr_b = 1;
   fp_t b, tmp;
   fp2_t z, t0, t1;
-  do {
-    while (qr_b && n < 512) {
+  /* n only grows inside the inner loop, so capping n caps the whole
+   * search. (The previous >=512 restart reused the same n forever.) */
+  while (!found && n <= EC_COORD_SEARCH_MAX) {
+    while (qr_b && n <= EC_COORD_SEARCH_MAX) {
       fp_set_small(&tmp, (uint32_t)n * n + 1);
       qr_b = fp_is_square(&tmp);
       n++;
     }
+    if (n > EC_COORD_SEARCH_MAX) break;
     fp_set_small(&b, (uint32_t)n - 1);
     fp2_set_zero(&t0);
     fp2_set_one(&z);
@@ -1751,7 +1756,8 @@ static inline uint8_t find_nqr_factor(
     fp2_sub(&t0, &t0, &t1);
     found = !fp2_is_square(&t0);
     qr_b = 1;
-  } while (!found);
+  }
+  if (!found) return 0;
   fp2_copy(x, &z);
   fp2_inv(
 #if DEBUG_MODINV
@@ -1760,8 +1766,8 @@ static inline uint8_t find_nqr_factor(
       x);
   fp2_mul(x, x, &curve->A);
   fp2_neg(x, x);
-  hint = n <= 128 ? n - 1 : 0;
-  return hint;
+  *hint_out = n <= 128 ? (uint8_t)(n - 1) : 0;
+  return 1;
 }
 
 static inline void xDBLADD(ec_point_t *R, ec_point_t *S, const ec_point_t *P, const ec_point_t *Q, const ec_point_t *PQ, const ec_point_t *A24, const bool A24_normalized) {
@@ -1859,18 +1865,23 @@ static inline uint8_t ec_curve_to_basis_2f_to_hint(
     ec_basis_E0_2f(PQ2, curve, f);
     return 0;
   }
-  uint8_t hint;
+  uint8_t hint = 0;
   bool hint_A = fp2_is_square(&curve->A);
   ec_point_t P, Q;
+  int ok;
   if (!hint_A) {
-    hint = find_nA_x_coord(&P.x, curve, 1);
+    ok = find_nA_x_coord(&P.x, curve, 1, &hint);
   } else {
-    hint = find_nqr_factor(
+    ok = find_nqr_factor(
 #if DEBUG_MODINV
         file_name, line_num, 
 #endif
-        &P.x, curve, 1);
+        &P.x, curve, 1, &hint);
   }
+  /* Signer-side path over curves derived from honest isogenies: search
+   * failure is negligible, and must never silently produce a garbage basis. */
+  assert(ok);
+  (void)ok;
   fp2_set_one(&P.z);
   fp2_add(&Q.x, &curve->A, &P.x);
   fp2_neg(&Q.x, &Q.x);
@@ -1901,13 +1912,15 @@ static inline int ec_curve_to_basis_2f_from_hint(
       /* Tampered key/signature: the hint claims a non-square A but A is a
        * square, in which case the n*A walk cannot terminate.  Reject. */
       if (fp2_is_square(&curve->A)) return 0;
-      find_nA_x_coord(&P.x, curve, 128);
+      uint8_t search_hint = 0;
+      if (!find_nA_x_coord(&P.x, curve, 128, &search_hint)) return 0;
     } else {
-      find_nqr_factor(
+      uint8_t search_hint = 0;
+      if (!find_nqr_factor(
 #if DEBUG_MODINV
           file_name, line_num, 
 #endif
-          &P.x, curve, 128);
+          &P.x, curve, 128, &search_hint)) return 0;
     }
   } else {
     if (!hint_A) {

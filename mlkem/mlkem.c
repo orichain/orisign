@@ -267,13 +267,11 @@ static void mlkem_gen_matrix(int16_t a[MLKEM_K_MAX][MLKEM_K_MAX][MLKEM_N], const
       uint8_t buf[MLKEM_GEN_A_NBLOCKS * SHAKE128_RATE + 2];
       uint8_t extkey[MLKEM_SYMBYTES + 2];
       shake128ctx sc;
-      uint64_t state[25];
 
       memcpy(extkey, seed, MLKEM_SYMBYTES);
       extkey[MLKEM_SYMBYTES] = (uint8_t)(transposed ? i : j);
       extkey[MLKEM_SYMBYTES + 1] = (uint8_t)(transposed ? j : i);
 
-      sc.ctx = state;
       shake128_absorb(&sc, extkey, sizeof(extkey));
       shake128_squeezeblocks(buf, MLKEM_GEN_A_NBLOCKS, &sc);
       buflen = MLKEM_GEN_A_NBLOCKS * SHAKE128_RATE;
@@ -689,25 +687,27 @@ static void mlkem_decaps(const mlkem_params *p, uint8_t *ss, const uint8_t *ct, 
 /* Public API                                                          */
 /* ------------------------------------------------------------------ */
 
-static void mlkem_keypair(const mlkem_params *p, uint8_t *ek, uint8_t *dk) {
+static int mlkem_keypair(const mlkem_params *p, uint8_t *ek, uint8_t *dk) {
   uint8_t coins[2 * MLKEM_SYMBYTES];
-  randombytes(coins, sizeof(coins));
+  if (randombytes(coins, sizeof(coins)) != 0) return -1;
   mlkem_keypair_derand(p, ek, dk, coins, coins + MLKEM_SYMBYTES);
+  return 0;
 }
 
-static void mlkem_encaps(const mlkem_params *p, uint8_t *ct, uint8_t *ss, const uint8_t *ek) {
+static int mlkem_encaps(const mlkem_params *p, uint8_t *ct, uint8_t *ss, const uint8_t *ek) {
   uint8_t m[MLKEM_SYMBYTES];
-  randombytes(m, sizeof(m));
+  if (randombytes(m, sizeof(m)) != 0) return -1;
   mlkem_encaps_derand(p, ct, ss, ek, m);
+  return 0;
 }
 
 #define MLKEM_INSTANCE(name, P)                                                                        \
   int name##_keypair(uint8_t *ek, uint8_t *dk) {                                                      \
-    mlkem_keypair(&(P), ek, dk);                                                                      \
+    return mlkem_keypair(&(P), ek, dk);                                                                      \
     return 0;                                                                                         \
   }                                                                                                   \
   int name##_encaps(uint8_t *ct, uint8_t *ss, const uint8_t *ek) {                                    \
-    mlkem_encaps(&(P), ct, ss, ek);                                                                   \
+    return mlkem_encaps(&(P), ct, ss, ek);                                                                   \
     return 0;                                                                                         \
   }                                                                                                   \
   int name##_decaps(uint8_t *ss, const uint8_t *ct, const uint8_t *dk) {                              \

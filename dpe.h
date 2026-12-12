@@ -423,7 +423,13 @@ dpe_sub (dpe_t x, dpe_t y, dpe_t z)
 dpe_mul (dpe_t x, dpe_t y, dpe_t z)
 {
   DPE_MANT(x) = DPE_MANT(y) * DPE_MANT(z);
-  DPE_EXP(x) = DPE_EXP(y) + DPE_EXP(z);
+  /* Zero operands carry the DPE_EXPMIN sentinel exponent; adding another
+   * exponent to it would overflow (UB). The product is zero, and
+   * dpe_normalize restores the sentinel. */
+  if (DPE_MANT(x) == 0.0)
+    DPE_EXP(x) = DPE_EXPMIN;
+  else
+    DPE_EXP(x) = DPE_EXP(y) + DPE_EXP(z);
   dpe_normalize (x);
 }
 
@@ -451,7 +457,13 @@ dpe_sqrt (dpe_t x, dpe_t y)
 dpe_div (dpe_t x, dpe_t y, dpe_t z)
 {
   DPE_MANT(x) = DPE_MANT(y) / DPE_MANT(z);
-  DPE_EXP(x) = DPE_EXP(y) - DPE_EXP(z);
+  /* y == 0 carries the DPE_EXPMIN sentinel; subtracting a positive
+   * exponent from it overflowed signed int (UBSan halt in the Tate
+   * dlog path during signing). Keep the sentinel for a zero quotient. */
+  if (DPE_MANT(x) == 0.0)
+    DPE_EXP(x) = DPE_EXPMIN;
+  else
+    DPE_EXP(x) = DPE_EXP(y) - DPE_EXP(z);
   dpe_normalize (x);
 }
 
@@ -478,7 +490,10 @@ dpe_div_ui (dpe_t x, dpe_t y, unsigned long z)
 dpe_mul_2exp (dpe_t x, dpe_t y, unsigned long e)
 {
   DPE_MANT(x) = DPE_MANT(y);
-  DPE_EXP(x) = DPE_EXP(y) + (DPE_EXP_T) e;
+  if (DPE_MANT(x) != 0.0)
+    DPE_EXP(x) = DPE_EXP(y) + (DPE_EXP_T) e;
+  else
+    DPE_EXP(x) = DPE_EXPMIN;
 }
 
 /* x <- y / 2^e */
@@ -486,7 +501,10 @@ dpe_mul_2exp (dpe_t x, dpe_t y, unsigned long e)
 dpe_div_2exp (dpe_t x, dpe_t y, unsigned long e)
 {
   DPE_MANT(x) = DPE_MANT(y);
-  DPE_EXP(x) = DPE_EXP(y) - (DPE_EXP_T) e;
+  if (DPE_MANT(x) != 0.0)
+    DPE_EXP(x) = DPE_EXP(y) - (DPE_EXP_T) e;
+  else
+    DPE_EXP(x) = DPE_EXPMIN;
 }
 
 /* return e and x such that y = x*2^e (equality is not guaranteed if the 'long'
