@@ -30,6 +30,7 @@
 #define SIGMUT_MAX (CRYPTO_BYTES * 8)     /* 148 * 8 = 1184 */
 #define PKMUT_MAX (CRYPTO_PUBLICKEYBYTES * 8) /* 65 * 8 = 520 */
 #define FUZZ_N 500
+#define GARBAGE_N 200
 #define MIX_N 8
 
 static int g_fails = 0;
@@ -296,6 +297,57 @@ int main(void) {
       expect[i] = 0;
     }
     check_batch("fuzz mutant", &pkt, fuzz, (const unsigned char *)msg, msglen, FUZZ_N, expect);
+  }
+
+  /* 8. random garbage signatures: must reject without crashing */
+  printf("8. random garbage (%d samples)\n", GARBAGE_N);
+  {
+    srand(777);
+    for (int i = 0; i < GARBAGE_N; i++) {
+      unsigned char junk[CRYPTO_BYTES + 1024];
+      for (int b = 0; b < CRYPTO_BYTES; b++) junk[b] = (unsigned char)rand();
+      if (sqisign_verify((const unsigned char *)msg, msglen, junk, CRYPTO_BYTES, pk) != 0) {
+        printf("  [FAIL] garbage %d accepted\n", i);
+        g_fails++;
+        g_cases++;
+        break;
+      }
+      g_cases++;
+    }
+  }
+
+  /* 9. exhaustive small-field sweeps: for each 1-byte field, only the
+   * original value may verify; all other 255 values must reject */
+  printf("9. small-field sweeps (backtracking/two_resp/hints/pk-hint)\n");
+  {
+    const char *names[4] = { "backtracking", "two_resp_length", "hint_aux+chall", "pk hint" };
+    for (int f = 0; f < 4; f++) {
+      for (int v = 0; v < 256; v++) {
+        signature_t t = sig;
+        public_key_t pkx = pkt;
+        int is_orig = 0;
+        switch (f) {
+          case 0: is_orig = (v == sig.backtracking); t.backtracking = (uint8_t)v; break;
+          case 1: is_orig = (v == sig.two_resp_length); t.two_resp_length = (uint8_t)v; break;
+          case 2: is_orig = (v == sig.hint_aux && v == sig.hint_chall); t.hint_aux = (uint8_t)v; t.hint_chall = (uint8_t)v; break;
+          case 3: is_orig = (v == pkt.hint_pk); pkx.hint_pk = (uint8_t)v; break;
+        }
+        g_cases++;
+        int cpu = protocols_verify((signature_t *)&t, &pkx, (const unsigned char *)msg, msglen) ? 1 : 0;
+        if (cpu != (is_orig ? 1 : 0)) {
+          printf("  [FAIL] %s = %d: CPU got %d expected %d\n", names[f], v, cpu, is_orig);
+          g_fails++;
+          continue;
+        }
+        if (orisign_gpu_available()) {
+          int gpu = orisign_gpu_verify((signature_t *)&t, &pkx, (const unsigned char *)msg, msglen);
+          if (gpu != cpu) {
+            printf("  [FAIL] %s = %d: GPU/CPU disagree (%d vs %d)\n", names[f], v, gpu, cpu);
+            g_fails++;
+          }
+        }
+      }
+    }
   }
 
   printf("\n=== ATTACK HARNESS RESULT ===\n");

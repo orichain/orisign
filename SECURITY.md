@@ -34,6 +34,19 @@ mutation (matrix, hints, challenge, backtracking, ...) changes the binding
 and is rejected.  Signature uniqueness is restored with no extra
 verification cost; the signer pays one extra SHAKE256.
 
+Test coverage of the fix (all CPU-vs-GPU cross-checked):
+
+- exhaustive single-bit flips over the whole 164-byte signature,
+- exhaustive single-bit flips over the public key,
+- 200 fully random 164-byte garbage signatures (must reject, must not crash),
+- exhaustive 256-value sweeps of backtracking, two_resp_length, both hints
+  and the public-key hint (only the original value verifies),
+- component mixing across keys, boundary probes (pow == 0/1, matrix
+  extremes, zero/max challenge, all-zero/0xFF signatures) and 500 random
+  multi-bit fuzz mutants.
+
+Every mutant is rejected; CPU and GPU agree bit-for-bit on all cases.
+
 ### Migration note
 
 Signatures produced before this change (148-byte format, no binding) are
