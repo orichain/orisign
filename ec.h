@@ -1706,8 +1706,8 @@ static inline uint32_t is_on_curve(const fp2_t *x, const ec_curve_t *curve) {
 }
 
 /* Bounded search returning success/failure: an adversarial curve (crafted
- * pk/signature with a recomputed bind) must fail closed here instead of
- * hanging the verifier or propagating a garbage point downstream. */
+ * pk/signature) must fail closed here instead of hanging the verifier or
+ * propagating a garbage point downstream. */
 #define EC_COORD_SEARCH_MAX 4096
 static inline int find_nA_x_coord(fp2_t *x, ec_curve_t *curve, const uint8_t start, uint8_t *hint_out) {
   if (fp2_is_square(&curve->A)) return 0;
