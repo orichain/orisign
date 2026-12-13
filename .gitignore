@@ -23,3 +23,7 @@ gpu/*.o
 test_sig_attacks
 test_sig_attacks_asan
 test_forgery
+
+# Integration test build copies, logs and run data. Keep the harness itself.
+/integrationtest/*
+!/integrationtest/run.sh
