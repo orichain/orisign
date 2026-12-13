@@ -35,6 +35,7 @@
 #define CRYPTO_SECRETKEYBYTES 353
 #define CRYPTO_PUBLICKEYBYTES 65
 #define CRYPTO_BYTES 180
+#define ORISIGN_MESSAGE_ID_BYTES 32
 
 #define CRYPTO_ALGNAME "SQIsign_lvl1"
 
@@ -117,6 +118,25 @@ static inline int sqisign_verify(const unsigned char *m, unsigned long long mlen
   public_key_from_bytes(&pkt, (const char *)pk);
   signature_from_bytes(&sigt, (const char *)sig);
   return protocols_verify_status(&sigt, &pkt, m, (size_t)mlen);
+}
+
+/* Verify the detached signature and write ORISIGN_MESSAGE_ID_BYTES to id.
+ * The identifier depends only on the serialized key and signed message.
+ * A failed verification returns its error code and leaves id untouched. */
+static inline int sqisign_verify_with_message_id(unsigned char *id, const unsigned char *m, unsigned long long mlen, const unsigned char *sig, unsigned long long siglen, const unsigned char *pk) {
+  if (id == NULL) return -1;
+  int status = sqisign_verify(m, mlen, sig, siglen, pk);
+  if (status != 0) return status;
+
+  static const unsigned char domain[] = "Orisign/SQIsign/message-id/v1";
+  shake256incctx ctx;
+  shake256_inc_init(&ctx);
+  shake256_inc_absorb(&ctx, domain, sizeof(domain) - 1);
+  shake256_inc_absorb(&ctx, pk, CRYPTO_PUBLICKEYBYTES);
+  shake256_inc_absorb(&ctx, m, (size_t)mlen);
+  shake256_inc_finalize(&ctx);
+  shake256_inc_squeeze(id, ORISIGN_MESSAGE_ID_BYTES, &ctx);
+  return 0;
 }
 
 #endif /* api_h */

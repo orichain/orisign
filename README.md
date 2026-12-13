@@ -118,6 +118,16 @@ challenge ‖ hints ‖ bind(32)`, where
 digest checked by both verifiers. See `SECURITY.md` for the scope of
 the digest check and matrix bound.
 
+For a stable identifier of verified data, call
+`sqisign_verify_with_message_id(id, m, mlen, sig, siglen, pk)` with an
+`ORISIGN_MESSAGE_ID_BYTES`-byte output buffer. After successful
+verification, it writes the first 32 bytes of
+`SHAKE256("Orisign/SQIsign/message-id/v1" ‖ pk ‖ m)`, using the ASCII
+domain string without its trailing NUL and the serialized public key.
+Signature encodings for the same key bytes and payload share this ID.
+Include application context and any transaction nonce in the signed
+payload. The application enforces its replay policy.
+
 ### GPU verification (`gpu/gpu_verify.h`)
 
 ```c
