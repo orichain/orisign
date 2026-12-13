@@ -1,13 +1,10 @@
-# Security audit notes — liborisign
+# Security review notes — liborisign
 
-Prepared 2026-12-12. Covers commits `857ef31` … `0c357f5` (CUDA GPU
-verification backend, ML-KEM, attack harness, malleability fix, 256-bit
-signature binding).
+The initial review on 2026-12-12 covered `857ef31` through `0c357f5`.
+The addendum in §4a records fixes and observations through `fc7f288`.
 
-This document records the audit performed by the development process so
-that an external auditor can verify each claim and focus on the remaining
-open questions.  Every finding below is reproducible with the commands in
-§4.
+These are development findings and test results. Section 5 lists
+open questions for independent review.
 
 ## 1. Scope
 
@@ -25,33 +22,19 @@ third-party review, live OpenBSD VM test.
 
 ## 2. Findings and fixes
 
-### F1 — SQIsign signature malleability (fixed)
+### F1 — SQIsign signature malleability (open)
 
-**Finding.** The verifier did not fully bind the top bits of the 4
-basis-change matrix entries. Bit 127 of each entry was never checked;
-bits 126 and (in some joint configurations) 125 admitted accepted
-mutants. Empirically each signature had an equivalence class of 2–4
-matrices, all verifying for the same message/key. Impact: signature
-malleability only (no forgery — the challenge binds the message).
+Multiple basis-change matrices can verify for the same message and
+public key. An earlier attempt to reduce the matrix entries broke
+honest verification for some signatures and was reverted.
 
-**History.**
-1. A naive fix (signer-side reduction of the entries mod 2^126 +
-   tightened verifier bound) was tested and **reverted**: it broke ~80%
-   of honest verifications, proving the verification genuinely depends on
-   the top bits in a signature-dependent way.
-2. A δ-probing approach (signer finds the single free direction, verifier
-   checks both variants + min-rule) worked for `two_resp_length == 0`
-   (classes are exactly pairs there) but **failed for
-   `two_resp_length > 0`**, where the free subgroup can be 2-dimensional
-   (classes of 4).
-3. **Final fix**: a 256-bit binding `bind = SHAKE256(pk ‖ mlen ‖ message ‖
-   signature prefix)` appended to the signature (`CRYPTO_BYTES` 148 →
-   180). Both CPU and GPU verifiers recompute it first; any field
-   mutation changes the binding and is rejected. This pins the signature
-   up to the collision/preimage resistance of SHAKE256 (2^256).
+Commits `f71eb27` and `0c357f5` appended and extended a public digest,
+bringing `CRYPTO_BYTES` to 180. The digest can be recomputed from public
+data. See F7 for the matrix bound and the remaining acceptance of some
+alternate encodings under that bound.
 
-**Migration.** 148-byte signatures (pre-binding format) are rejected by
-the new verifier. Format break, documented.
+**Migration.** The verifier rejects the earlier 148- and 164-byte
+formats. See `SECURITY.md` for compatibility within the 180-byte format.
 
 ### F2 — Denial of service on malformed inputs (fixed)
 
@@ -59,11 +42,10 @@ the new verifier. Format break, documented.
   signature/key making `A` a square while the hint claims otherwise
   aborted the process. Now rejected (`ec_curve_to_basis_2f_from_hint`
   returns failure).
-- The point searches in `find_nA_x_coord()` / `find_nqr_factor()` were
-  unbounded and could loop forever on adversarial curves. Now capped
-  (384 / 512 iterations) and fail closed.
-- `signature_from_bytes` and the canonical check guard against
-  absurd `backtracking` values (unsigned underflow → out-of-bounds read).
+- The CPU and GPU verifiers now cap `find_nA_x_coord()` and
+  `find_nqr_factor()` at 4096 and propagate search failure.
+- The matrix bound check rejects excessive `backtracking` values before
+  computing the shift.
 
 ### F3 — ML-KEM implementation bugs (fixed, KAT-validated)
 
@@ -95,44 +77,38 @@ default and `-Xptxas -O2`; compile is now ~8 s.
 
 ## 3. Test coverage
 
-All tests cross-check the CPU and GPU verifiers bit-for-bit where
-applicable.
+The GPU benchmark and GPU-enabled attack suites cross-check CPU and
+GPU accept/reject decisions for the inputs they exercise.
 
 | Suite | Coverage |
 |-------|----------|
-| `test_sig_attacks` (5832 cases/run GPU, 5818 CPU-only) | exhaustive single-bit flips over the whole 180-byte signature and the 65-byte public key via both `protocols_verify()` and the public `sqisign_verify()` byte API; siglen/NULL misuse; 200 fully random garbage signatures; exhaustive 256-value sweeps of backtracking / two_resp_length / hints / pk-hint; forgery attempts (wrong message, wrong key, cross-key, third key); **bind-recomputing attacker** (top-bit matrix flips, transplants, field mutations with a fresh binding); non-canonical Fp encodings (+p aliases, ==p, 2^256−1); message edge cases (empty/NUL/binary/64 KiB); GPU batch-API robustness (NULL/empty/oversize/mixed); adversarial curves/hints with recomputed bind reaching the bounded basis searches; component mixing across keys; boundary probes (pow == 0/1, matrix extremes, zero/max challenge, all-zero / 0xFF signatures); 500 random multi-bit fuzz mutants. Result: 0 accepted mutants. |
-| `test_sig_attacks_asan` (`make test-asan`) | same harness under ASan+UBSan (CPU stubs), leak check on. Clean after the §4a fixes. |
+| `test_sig_attacks` | Byte and struct APIs, malformed inputs, bounded searches, and altered signatures, messages and public keys. It can detect the same-message variants in F7. |
+| `test_forgery` | Same-message mutations alongside cross-message and cross-key checks. See F7 for the distinction between those results. |
+| `test_sig_attacks_asan` (`make test-asan`) | CPU attack suite under ASan and UBSan. The acceptance checks can fail for F7 independently of sanitizer findings. |
 | `compute-sanitizer` memcheck | `bench_gpu_verify 64`: 0 errors. |
 | `bench_mlkem` | official FIPS 203 KATs (2 vectors × 3 parameter sets) incl. implicit rejection; roundtrip ×100; exhaustive single-bit ciphertext sweep (27 392 mutations — 0 reproduce the shared secret). |
 | `bench_gpu_verify` | CPU vs GPU cross-check on valid and tampered signatures; batch throughput. |
 | `orisign` | 100/100 sign → verify. |
 | Field arithmetic | 200 000 random mul/sqr/add/sub cases cross-checked against GMP (Montgomery model with signed limb-4). |
-| Build | full CUDA build and no-CUDA build (OpenBSD path: GPU stubs, arc4random via randombytes). |
+| Build | CUDA and CPU-only builds on Rocky Linux. No live OpenBSD build was verified. |
 
-## 4. Reproducibility
-
-```sh
-git checkout 0c357f5
-make clean && make
-make bench          # ML-KEM KATs + GPU verify cross-check/benchmark
-make test-attacks   # attack harness (expect: failures 0, ALL ATTACKS REJECTED)
-make orisign && ./orisign   # expect 100/100 sign and verify
-make test-asan              # ASan/UBSan harness (CPU stubs; needs clang or gcc ASan runtime)
-```
-
-No-CUDA / OpenBSD path:
+## 4. Build and benchmark
 
 ```sh
-env PATH=/usr/bin:/bin make && env PATH=/usr/bin:/bin make bench_mlkem test_sig_attacks
+integrationtest/run.sh bench
+integrationtest/run.sh --cpu-only bench
 ```
 
-## 4a. Addendum — deep audit after `0c357f5` (2026-12-12)
+The harness records the revision and per-step results. CPU-only mode
+simulates a host without CUDA on the current operating system.
 
-A second pass with byte-API-level probing, a bind-recomputing attacker
-model, ASan/UBSan and compute-sanitizer found the following.  All are
-fixed and covered by harness sections 10–16.
+## 4a. Addendum — review after `0c357f5`
 
-### F6 — Public API accepted every invalid signature (critical, fixed)
+A second pass covered the byte API, the public digest, and sanitizer
+builds. The API and resource-handling fixes are described below; F7
+remains open.
+
+### F6 — Public API reported success on a digest mismatch (fixed)
 
 `sqisign_verify()` returned 0 (success) on binding mismatch and ignored
 `siglen`.  Probe evidence (pre-fix): byte flips at 11/11 sampled
@@ -143,19 +119,19 @@ canonical-encoding checks, constant-time binding compare; harness §10
 exhaustively flips all 1440 signature bits and 520 pk bits through the
 byte API.
 
-### F7 — Binding is recomputable; top matrix bits remained malleable (fixed)
+### F7 — Matrix malleability under the current bound (open)
 
-The 256-bit bind is an unkeyed hash of public data.  Recomputing it after
-mutation (probe: flip + `compute_bind`) left a large equivalence class:
-bit f−1 toggles of any subset of entries always verified, and bit f−2
-toggles verified for a signature-dependent subspace (e.g. masks
-{5,10,15}, {1,4,5,10,11,14,15} across sampled signatures).  Fix: canonical
-bound tightened to entries < 2^(f−2) on CPU and GPU; the signer clears
-both bits, self-verifies, and retries with a fresh commitment when
-clearing f−2 leaves the class (expected a few attempts; capped at 64,
-then signing fails closed).  Format break: pre-canonicalization
-signatures are rejected.  Harness §11 covers single/joint/combined
-top-bit patterns with recomputed binds on multiple signatures.
+Commit `eb87c0d` tightened the matrix bound on CPU and GPU. The signer
+normalizes the entries, self-verifies, and retries with a fresh
+commitment if the normalized signature fails. The bound rules out
+alternate encodings outside its permitted range.
+
+Local ASan/UBSan test runs of `fc7f288` reported both a pass
+(`20261213T055334Z-100950`) and a failure (`20261213T060419Z-104040`).
+The failed run accepted one same-message signature variant within the
+matrix bound. The failure came from the harness's acceptance check.
+The local forgery checks also reported intermittent same-message
+acceptance; their sampled cross-message cases were rejected.
 
 ### F8 — SHAKE contexts leaked heap memory and could exit(111) (fixed)
 
@@ -191,11 +167,10 @@ operands (signing Tate path) and a sign-extended shift in
 `sample_random_index`.  The `protocols_verify` C=1 assert (abortable by
 a crafted struct in assert builds) is now a runtime rejection.
 
-Validation after fixes: `make bench` green (ML-KEM KATs + GPU
-cross-check), `make test-attacks` 5832/5832 rejected (10 s), ASan/UBSan
-harness clean with leak check, compute-sanitizer memcheck 0 errors,
-no-CUDA build + harness green, `./orisign` 100/100 sign+verify
-(~0.26 s/sign including canonicalization retries, ~3.2 ms/verify CPU).
+Recorded validation includes passing ML-KEM KATs and the CUDA
+cross-check at `fc7f288`, passing CPU-only builds, and earlier
+compute-sanitizer checks with zero reported errors. See F7 for the
+intermittent acceptance failures.
 
 ## 5. Known limitations / open questions for the auditor
 
@@ -217,13 +192,13 @@ no-CUDA build + harness green, `./orisign` 100/100 sign+verify
 5. **OpenBSD 7.9.** Verified statically plus the no-CUDA build path
    (tested on Rocky Linux). A live OpenBSD VM test was attempted and
    skipped: no KVM on the build machine and QEMU/TCG boot hung.
-6. **The theta-chain verification checks** (verify mode) discriminate
-   between equivalent kernel representatives (the root cause of F1); they
-   are inherited from upstream. The binding plus the tightened canonical
-   matrix bound (F7) pin the known free directions, but the checks remain
-   representation-sensitive in principle — worth a close review, in
-   particular for the `pow_dim2_deg_resp == 0` path, which random signing
-   essentially never reaches and fuzzing cannot cover densely.
+6. **Theta-chain verification.** Review the equivalence classes of
+   accepted kernel representatives and the matrix bound in F7. Coverage
+   of the `pow_dim2_deg_resp == 0` path is limited.
+7. **ML-KEM input validation.** The fixed-size public API omits the
+   FIPS 203 §7.2 encapsulation-key modulus check and §7.3
+   decapsulation-key hash check. The valid-key KATs and ciphertext
+   rejection vectors do not cover those requirements.
 
 ## 6. Where an external auditor should focus
 

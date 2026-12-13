@@ -5,69 +5,26 @@ This file documents known security-relevant properties of `liborisign`
 and how to test them.  Run `make test-attacks` to exercise the attack
 harness.
 
-## 1. SQIsign signature malleability (FIXED)
+## 1. SQIsign signature malleability (open)
 
-**Status**: fixed (2026-12-12) with a 256-bit signature binding **plus** a
-tightened canonical bound on the basis-change matrix.  The binding alone
-is not sufficient: it is a public (unkeyed) hash, so an active attacker
-can recompute it after mutating a field.  The verifier therefore also
-requires every matrix entry to be < 2^(f-2) (f = 128 − backtracking),
-which pins the two free top bits that the theta-chain checks leave
-invariant; the signer canonicalizes into that range and self-verifies
-before emitting.  No known malleability remains; the attack harness
-(`make test-attacks`, 5832 cases on a GPU machine) rejects every mutant,
-including bind-recomputing ones, CPU vs GPU.
+Different encodings of a signature for the same public key and message
+can pass verification. The public, unkeyed `bind` digest checks
+consistency and can be computed from the public inputs. The matrix
+bound introduced in `eb87c0d` excludes some of the known alternate
+encodings. The signer self-verifies the bounded matrix before returning.
 
-### The problem
+A recorded CPU test run of `fc7f288` accepted a same-message variant
+within the current matrix bound. Other runs passed. The cross-message
+checks in the recorded forgery runs rejected all sampled attempts.
+See `AUDIT.md` §4a for the scope and results.
 
-The verifier did not fully bind the top bits of the 4 basis-change matrix
-entries: flipping bit 127 was always accepted, and bit 126 (and in some
-joint configurations bit 125) admitted accepted mutants — empirically a
-class of 2–4 equivalent matrices per signature.  The equivalence structure
-turned out to be joint and signature-dependent (the theta chain's
-verification checks are invariant under specific kernel shifts, and
-`two_resp_length > 0` signatures can have a 2-dimensional free subgroup),
-so no simple per-entry bound can pin it: a naive signer-side reduction
-mod 2^126 was tested and broke ~80% of honest verifications.
+### Signature format
 
-### The fix
-
-The signature now carries a 256-bit binding
-`bind = SHAKE256(pk ‖ mlen ‖ message ‖ signature-prefix)` (32 bytes
-appended, `CRYPTO_BYTES` = 180).  The 256-bit output gives full-strength
-collision/preimage resistance with margin.  Both the CPU and the GPU verifier
-recompute and compare the binding before anything else, so **any** field
-mutation (matrix, hints, challenge, backtracking, ...) changes the binding
-and is rejected.  Signature uniqueness is restored with no extra
-verification cost; the signer pays one extra SHAKE256.
-
-Test coverage of the fix (all CPU-vs-GPU cross-checked where applicable):
-
-- exhaustive single-bit flips over the whole 180-byte signature and the
-  65-byte public key, through both `protocols_verify()` and the public
-  `sqisign_verify()` byte API,
-- 200 fully random 180-byte garbage signatures (must reject, must not crash),
-- exhaustive 256-value sweeps of backtracking, two_resp_length, both hints
-  and the public-key hint (only the original value verifies),
-- **bind-recomputing attacker**: matrix top-bit single/joint flips,
-  challenge/hint/E_aux mutations and cross-signature transplants with a
-  freshly computed binding (all must reject),
-- component mixing across keys, boundary probes (pow == 0/1, matrix
-  extremes, zero/max challenge, all-zero/0xFF signatures) and 500 random
-  multi-bit fuzz mutants,
-- non-canonical Fp encodings, siglen/NULL misuse, message edge cases,
-  GPU batch-API robustness, and adversarial curves reaching the bounded
-  basis searches (see §2–§4 below).
-
-Every mutant is rejected; CPU and GPU agree bit-for-bit on all cases.
-
-### Migration note
-
-Signatures produced before this change (148-byte format, no binding) are
-**not** accepted by the new verifier.  This is a format break; there are no
-compatibility concerns as long as nothing in production issues old-format
-signatures.  A second break: signatures issued by a signer that does not
-canonicalize the matrix (any entry ≥ 2^(f−2)) are also rejected.
+`CRYPTO_BYTES` is 180: the 148-byte signature prefix is followed by a
+32-byte `bind = SHAKE256(pk ‖ mlen ‖ message ‖ signature-prefix)` field.
+The verifier rejects the older 148- and 164-byte formats. It also rejects
+180-byte signatures whose matrix entries are outside the permitted range,
+including some produced before `eb87c0d`.
 
 ## 2. Public API verification (fixed)
 
@@ -91,9 +48,9 @@ SQIsign path ever released it — roughly 200 bytes leaked per SHAKE call
 (one `hash_to_challenge` alone performs ~66 inits), an unbounded leak and
 eventual OOM for any long-lived verifier, plus a process exit under
 memory pressure.  Contexts are now inline arrays: initialization cannot
-fail, clone/release are plain copies/wipes.  ML-KEM's matrix generation
-used the same functions and no longer needs its manual `sc.ctx = state`
-alias.  `make test-asan` (ASan/UBSan + leak check) is clean.
+fail, and clone/release operate on the inline state. ML-KEM's matrix
+generation uses the same context API. See §1 for the separate
+verification failure observed in the sanitizer build.
 
 ## 4. Bounded searches and canonical encodings (fixed)
 
@@ -115,10 +72,9 @@ status word was discarded.
   A malformed (but locally supplied) secret key can still trip asserts in
   the signer; the verifier path from untrusted bytes is assert-free on
   the reachable checks exercised by the harness.
-- Ignored `randombytes()` failures (ML-KEM keygen/encaps, two SQIsign
-  sampling helpers) now fail closed or fall back deterministically
-  instead of consuming uninitialized stack bytes.
+- ML-KEM key generation and encapsulation and SQIsign key generation
+  and signing propagate explicit `randombytes()` errors to the caller.
+  Rejection sampling still relies on a working randomness source.
 - Two latent UBs found by UBSan were fixed: signed overflow in the
   extended-exponent helper (`dpe_div` on a zero operand, signing path)
   and a sign-extended seed shift in the theta splitting sampler.
-

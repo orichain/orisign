@@ -38,8 +38,8 @@
 
 #define CRYPTO_ALGNAME "SQIsign_lvl1"
 
-/* 256-bit binding of the whole signature (incl. the basis-change matrix):
- * makes signatures unique — any mutation changes the binding. */
+/* Compute the public 256-bit digest of the key, message and signature
+ * prefix. A matching digest is a consistency check. */
 static inline void sqisign_bind(uint8_t *bind, const signature_t *sig, const unsigned char *pk, const unsigned char *m, size_t mlen) {
   public_key_t pkt = { 0 };
   if (bind == NULL) return;
@@ -121,9 +121,7 @@ static inline int sqisign_verify(const unsigned char *m, unsigned long long mlen
   if (!fp2_encoding_is_canonical(pk) || !fp2_encoding_is_canonical(sig)) return -1;
   public_key_from_bytes(&pkt, (const char *)pk);
   signature_from_bytes(&sigt, (const char *)sig);
-  /* Check the binding first (cheap early reject; also pins the matrix).
-   * A mismatch is a verification FAILURE — it must never fall through to
-   * a success return. */
+  /* Reject an inconsistent digest before invoking the core verifier. */
   {
     uint8_t expect[ORISIGN_BIND_BYTES];
     uint8_t diff = 0;

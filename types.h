@@ -232,8 +232,7 @@ typedef struct {
   scalar_t chall_coeff;
   uint8_t hint_aux;
   uint8_t hint_chall;
-  /* 256-bit binding of the whole signature (incl. the basis-change
-   * matrix) — makes signatures unique (no malleability). */
+  /* Public 256-bit digest of the key, message and signature prefix. */
   uint8_t bind[32];
 } signature_t;
 

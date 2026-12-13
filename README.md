@@ -6,31 +6,31 @@ isogeny-based signature scheme — extended with:
 - **GPU-accelerated batch verification** (CUDA): a bit-exact port of the
   SQIsign verifier, one signature per CUDA thread. Built for verifier
   services, block explorers and validators that check many signatures.
-- **ML-KEM (FIPS 203)** key encapsulation: ML-KEM-512/768/1024, validated
-  against the official FIPS 203 test vectors (ACVP-converted KATs).
-- **A hardened, audited signature format**: a 256-bit binding makes
-  signatures unique (no malleability), and the verification path rejects
-  malformed inputs instead of crashing (see `AUDIT.md`).
+- **ML-KEM** key encapsulation: ML-KEM-512/768/1024 with known-answer
+  tests based on FIPS 203 vectors.
+- **A 180-byte SQIsign signature format** with explicit input checks in
+  the byte API. Same-message signature malleability remains; see
+  `SECURITY.md`.
 
 Everything builds into a single `liborisign.a`; `api.h` is the one public
 header for all three components.
 
-Supported platforms: **Rocky Linux 10.3** (full, incl. CUDA 13.x) and
-**OpenBSD 7.9** (CPU-only; the GPU backend is skipped automatically when
-no CUDA toolchain is present).
+The build has been tested on **Rocky Linux 10.3** with CUDA 13.x and in
+CPU-only mode. **OpenBSD 7.9** is a CPU-only target; the project has not
+verified it on a live OpenBSD system. The build skips the CUDA backend
+when `nvcc` is absent.
 
 ## Security posture (short version)
 
 | Question | Answer |
 |----------|--------|
-| Can a signature be forged from pk + message? | No — forgery is the isogeny problem (EUF-CMA, see below) |
-| Can a valid signature be mutated and still verify? | No — the 256-bit `bind` plus a canonical bound on the matrix entries pin every field, including against an attacker who recomputes the (public) binding |
-| Can a modified ML-KEM ciphertext yield the same shared secret? | No — FIPS 203 implicit rejection (tested: 27 392 mutations, 0 leaks) |
-| Can malformed input crash or hang the verifier? | No — length/NULL/canonical-encoding checks at the byte API, bounded basis searches on CPU and GPU, and end-to-end attack + sanitizer harnesses |
+| Can an existing signature be changed and still verify? | Alternate encodings of the same signature have passed verification. The public `bind` field checks consistency; the matrix bound excludes only some alternate encodings. |
+| What did the forgery tests find? | The recorded tests of the current verifier found no cross-message forgery. See `SECURITY.md` for the remaining same-message issue. |
+| How does ML-KEM handle modified ciphertexts? | Implicit rejection selects a fallback secret. In the recorded bit-flip sweep, none of the 27 392 mutations reproduced the original secret. |
+| What input checks are in place for SQIsign? | The byte API checks signature length, null pointers and canonical field encodings. CPU and GPU verification cap basis searches. |
 
-The full picture — what was audited, what was found, what is assumed and
-what is out of scope — is in **`AUDIT.md`**; known findings and their
-status are in **`SECURITY.md`**.
+**`AUDIT.md`** records the development checks and their limits.
+**`SECURITY.md`** lists known findings and their status.
 
 ## Repository layout
 
@@ -60,16 +60,16 @@ make bench         # ML-KEM KAT tests + GPU verify cross-check/benchmark
 make test-attacks  # signature attack harness (5832 cases, CPU vs GPU)
 make test-asan     # same harness under ASan/UBSan with leak check (CPU)
 make orisign       # CPU sign/verify profiling binary
-make test          # bench + test-attacks
+make test          # bench + test-attacks + test-forgery
 ```
 
 ### OpenBSD 7.9 (CPU-only)
 
 ```sh
-doas pkg_add gmp
-make               # liborisign.a  (GPU backend skipped automatically)
-make bench         # ML-KEM KAT + roundtrip + ciphertext malleability sweep
-make test-attacks  # attack harness (CPU-only)
+doas pkg_add gmake gmp
+gmake              # liborisign.a (CPU-only)
+gmake bench        # ML-KEM KAT + roundtrip + ciphertext bit-flip sweep
+gmake test-attacks  # attack harness (CPU-only)
 ```
 
 ### Build variables
@@ -91,21 +91,32 @@ make test-attacks  # attack harness (CPU-only)
 ```c
 #include "api.h"
 
-unsigned char pk[CRYPTO_PUBLICKEYBYTES], sk[CRYPTO_SECRETKEYBYTES];
-unsigned char sm[CRYPTO_BYTES + msglen];   /* signature || message */
-unsigned long long smlen;
+int main(void) {
+  const unsigned char msg[] = "example";
+  const size_t msglen = sizeof(msg) - 1;
+  unsigned char pk[CRYPTO_PUBLICKEYBYTES], sk[CRYPTO_SECRETKEYBYTES];
+  unsigned char sm[CRYPTO_BYTES + sizeof(msg) - 1];
+  unsigned long long smlen;
 
-sqisign_keypair(pk, sk);
-sqisign_sign(sm, &smlen, msg, msglen, sk);          /* smlen = 180 + msglen */
-int ok = sqisign_verify(msg, msglen, sm, smlen, pk); /* 0 = valid */
+  if (sqisign_keypair(pk, sk) != 0 ||
+      sqisign_sign(sm, &smlen, msg, msglen, sk) != 0) {
+    return 1;
+  }
+  return sqisign_verify(msg, msglen, sm, CRYPTO_BYTES, pk) != 0;
+}
 ```
+
+`sqisign_sign()` writes `signature || message` and sets `smlen` to the
+combined length. `sqisign_verify()` takes the message separately and
+requires the exact detached signature length, `CRYPTO_BYTES`.
 
 Sizes: `CRYPTO_PUBLICKEYBYTES` = 65, `CRYPTO_SECRETKEYBYTES` = 353,
 `CRYPTO_BYTES` = 180. The signature layout is
 `E_aux_A ‖ backtracking ‖ two_resp_length ‖ basis-change matrix ‖
 challenge ‖ hints ‖ bind(32)`, where
-`bind = SHAKE256(pk ‖ mlen ‖ message ‖ signature prefix)` — it makes
-signatures unique and is checked first by both the CPU and GPU verifiers.
+`bind = SHAKE256(pk ‖ mlen ‖ message ‖ signature prefix)` is a public
+digest checked by both verifiers. See `SECURITY.md` for the scope of
+the digest check and matrix bound.
 
 ### GPU verification (`gpu/gpu_verify.h`)
 
@@ -139,13 +150,21 @@ Throughput scales with the batch size (one thread per signature).
 ### ML-KEM (FIPS 203) (`mlkem/mlkem.h`)
 
 ```c
-uint8_t ek[MLKEM768_EK_BYTES], dk[MLKEM768_DK_BYTES];
-uint8_t ct[MLKEM768_CT_BYTES], ss1[32], ss2[32];
+#include <string.h>
+#include "mlkem/mlkem.h"
 
-mlkem768_keypair(ek, dk);
-mlkem768_encaps(ct, ss1, ek);
-mlkem768_decaps(ss2, ct, dk);          /* ss2 == ss1 for the honest ct */
-assert(memcmp(ss1, ss2, 32) == 0);
+int main(void) {
+  uint8_t ek[MLKEM768_EK_BYTES], dk[MLKEM768_DK_BYTES];
+  uint8_t ct[MLKEM768_CT_BYTES];
+  uint8_t ss1[MLKEM768_SS_BYTES], ss2[MLKEM768_SS_BYTES];
+
+  if (mlkem768_keypair(ek, dk) != 0 ||
+      mlkem768_encaps(ct, ss1, ek) != 0 ||
+      mlkem768_decaps(ss2, ct, dk) != 0) {
+    return 1;
+  }
+  return memcmp(ss1, ss2, sizeof(ss1)) != 0;
+}
 ```
 
 Sizes: ML-KEM-512: ek 800 / dk 1632 / ct 768 · ML-KEM-768: 1184 / 2400 /
@@ -153,25 +172,24 @@ Sizes: ML-KEM-512: ek 800 / dk 1632 / ct 768 · ML-KEM-768: 1184 / 2400 /
 `*_encaps_derand(ek, m)` take explicit randomness and exist **for testing
 only** (FIPS 203 §6 internal functions).
 
-The implementation follows FIPS 203 exactly, including the choices that
-differ from round-3 Kyber: implicit rejection `K' = J(z ‖ c)`, the shared
-secret taken directly from `G(m ‖ H(ek))`, `PRF_η`-based sampling and
-plain LSB-first `ByteEncode_d` packings.
+The supplied KATs cover key generation, encapsulation, decapsulation and
+implicit rejection. The public API uses fixed-size buffers and does not
+perform the [FIPS 203](https://doi.org/10.6028/NIST.FIPS.203) §7.2
+encapsulation-key modulus check or the §7.3 decapsulation-key hash check.
+Callers using imported keys must validate them before use.
 
 ## Testing & validation
 
-Everything below is re-runnable from a clean checkout (see `AUDIT.md` §4
-for exact commands).
+These suites cover the cases below. See `AUDIT.md` for recorded results
+and remaining gaps.
 
-| Suite | Result |
+| Suite | Coverage and observations |
 |-------|--------|
-| `test_sig_attacks` (5832 cases/run, CPU vs GPU bit-exact) | 0 accepted mutants — exhaustive sig/pk bit flips through `protocols_verify()` *and* the public byte API, siglen/NULL misuse, bind-recomputing attacker (top-bit patterns, transplants), non-canonical Fp encodings, message edge cases, GPU batch-API robustness, adversarial curves with recomputed bind, 200 garbage signatures, 256-value small-field sweeps, forgery/cross-key/component-mixing, boundary probes, 500 fuzz mutants |
-| `test_sig_attacks_asan` (`make test-asan`) | ASan+UBSan+leak-check run of the harness (CPU): clean |
-| `bench_mlkem` | official FIPS 203 KATs (all 3 parameter sets, incl. implicit rejection) + roundtrip + 27 392-mutation ciphertext sweep (0 shared-secret leaks) |
-| `bench_gpu_verify` | CPU/GPU cross-check + throughput |
-| `orisign` | 100/100 sign → verify |
-| Field arithmetic | 200 000 random cases cross-checked against GMP |
-| Build | full CUDA build + no-CUDA build (OpenBSD path) |
+| `test_sig_attacks` / `test_forgery` | Byte and struct APIs, malformed inputs, same-message mutations, and cross-message and cross-key checks. Same-message variants have passed verification in some runs. |
+| `test_sig_attacks_asan` (`make test-asan`) | CPU attack suite built with ASan and UBSan. Its acceptance checks can fail for the same known issue. |
+| `bench_mlkem` | FIPS 203 KATs for all three parameter sets, round trips and a 27 392-case ciphertext bit-flip sweep. |
+| `bench_gpu_verify` | CPU/GPU agreement on the sampled valid and altered signatures, plus throughput. |
+| `orisign` | CPU sign-and-verify profiling. |
 
 ## Notes on the SQIsign core
 

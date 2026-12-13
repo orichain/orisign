@@ -31,7 +31,7 @@ static inline int protocols_keygen(public_key_t *pk, secret_key_t *sk) {
     if (found) {
       step = dim2id2iso_arbitrary_isogeny_evaluation(
 #if DEBUG_MODINV
-          __FILE__, __LINE__, 
+          __FILE__, __LINE__,
 #endif
           &B_0_two, &sk->curve, &sk->secret_ideal);
       if (step < 0) return 0;
@@ -140,7 +140,6 @@ static inline int sample_response(quat_alg_elem_t *x, const quat_lattice_t *latt
   ibz_sub(&bound, &bound, &ibz_const_one);
   ibz_mul(&bound, &bound, lattice_content);
   int ok = quat_lattice_sample_from_ball(x, lattice, &QUATALG_PINFTY, &bound);
-  assert(ok);
   ibz_finalize(&bound);
   return ok ? 1 : -1;
 }
@@ -439,15 +438,10 @@ static inline void compute_and_set_basis_change_matrix(signature_t *sig, const e
 static inline void compute_bind(uint8_t *bind, const signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t mlen);
 static inline int protocols_verify(signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t l);
 
-/* Clear the two free top bits (f-1 and f-2, f = 128-backtracking) of every
- * basis-change matrix entry and check that the result still verifies.
- * Bit f-1 toggles always verify (any subset, any signature); bit f-2
- * toggles verify for a signature-dependent subspace, so clearing it only
- * sometimes stays inside the equivalence class. When it does not, the
- * caller retries with a fresh commitment — the emitted signature is then
- * the unique class member with all entries < 2^(f-2), and any
- * bind-recomputing mutation of the top bits is rejected by
- * check_canonical_basis_change_matrix (mirrored on GPU). */
+/* Clear the top two bits (f-1 and f-2, f = 128-backtracking) of each
+ * basis-change matrix entry to meet the verifier's bound. The caller
+ * retries with a fresh commitment if the normalized signature fails
+ * verification. The bound only excludes encodings outside its range. */
 static inline int canonicalize_and_check_signature(signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t l) {
   int f = SQIsign_response_length + HD_extra_torsion - (int)sig->backtracking;
   if (f < 2) return 0;
@@ -559,10 +553,8 @@ static inline int protocols_sign(signature_t *sig, const public_key_t *pk, secre
   set_aux_curve_signature(sig, &Eaux2_Echall2.E1);
   compute_and_set_basis_change_matrix(sig, &Eaux2_Echall2.B1, &Eaux2_Echall2.B2, &Eaux2_Echall2.E1, &E_chall, reduced_order);
   if (!canonicalize_and_check_signature(sig, pk, m, l)) {
-    /* Clearing bit f-2 left the equivalence class: retry with a fresh
-     * commitment (expected a handful of attempts). The attempt cap only
-     * guards against pathological loops; exceeding it fails signing
-     * closed instead of emitting a non-canonical signature. */
+    /* Retry with a fresh commitment. The attempt limit prevents an
+     * unbounded series of failed matrix normalizations. */
     ret = 0;
     if (++canon_attempts < 64) retry_canon = 1;
   }
@@ -586,12 +578,8 @@ static inline int check_canonical_basis_change_matrix(const signature_t *sig) {
   memset(aux, 0, NWORDS_ORDER * sizeof(uint64_t));
   aux[0] = 0x1;
   /* Canonical entries must be < 2^(f-2) with f = 128 - backtracking.
-   * The top two used bits (f-1 and f-2) are NOT pinned by the rest of the
-   * verification: toggling bit f-1 of any entries, and signature-dependent
-   * patterns at bit f-2, leave the theta-chain checks invariant (the
-   * residual malleability class). Requiring both bits zero removes those
-   * free directions; the signer canonicalizes into this range and
-   * self-verifies before emitting (see canonicalize_and_check_signature). */
+   * This excludes alternate encodings that use the top two bits. The
+   * signer normalizes into this range and self-verifies before emitting. */
   multiple_mp_shiftl(aux, SQIsign_response_length + HD_extra_torsion - 2 - (int)sig->backtracking, NWORDS_ORDER);
   for (int i = 0; i < 2; i++) {
     for (int j = 0; j < 2; j++) {
@@ -755,7 +743,7 @@ static inline void compute_bind(uint8_t *bind, const signature_t *sig, const pub
 
 static inline int protocols_verify(signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t l) {
   int verify;
-  /* binding check: pins every field (matrix, hints, challenge, ...) */
+  /* Check the public digest before the curve and challenge checks. */
   {
     uint8_t expect[ORISIGN_BIND_BYTES];
     uint8_t diff = 0;
@@ -884,9 +872,7 @@ static inline char *signature_prefix_to_bytes(char *enc, const signature_t *sig)
   return enc;
 }
 
-/* 256-bit binding of the whole signature (incl. the basis-change matrix):
- * any mutation changes the binding, making signatures unique (no
- * malleability).  Binds pk || mlen || message || signature prefix. */
+/* Public digest of pk || mlen || message || signature prefix. */
 static inline void compute_bind(uint8_t *bind, const signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t mlen) {
   unsigned char pkbytes[PUBLIC_KEY_BYTES];
   public_key_to_bytes((char *)pkbytes, pk);

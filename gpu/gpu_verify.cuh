@@ -179,8 +179,7 @@ __device__ __noinline__ void gpu_sig_prefix_to_bytes(unsigned char *out, const g
   out[147] = sig->hint_chall;
 }
 
-/* Recompute the signature binding (pk || mlen || message || prefix) and
- * compare with sig->bind — pins every field of the signature. */
+/* Check the public digest of pk || mlen || message || signature prefix. */
 __device__ __noinline__ int gpu_bind_check(const gsig_t *sig, const gpk_t *pk, const unsigned char *m, size_t mlen) {
   unsigned char pkbytes[65];
   unsigned char prefix[148];
@@ -206,6 +205,8 @@ __device__ __noinline__ int gpu_bind_check(const gsig_t *sig, const gpk_t *pk, c
 
 __device__ __noinline__ int gpu_protocols_verify(const gsig_t *sig, const gpk_t *pk, const unsigned char *m, size_t l) {
   int verify;
+  /* Match the normalized public-key precondition of protocols_verify(). */
+  if (!gpu_fp2_is_one(&pk->curve.C)) return 0;
   if (!gpu_bind_check(sig, pk, m, l)) return 0;
   if (!gpu_check_canonical_basis_change_matrix(sig)) return 0;
   int pow_dim2_deg_resp = GPU_SQISIGN_RESPONSE_LENGTH - (int)sig->two_resp_length - (int)sig->backtracking;
