@@ -437,10 +437,45 @@ static inline void compute_and_set_basis_change_matrix(signature_t *sig, const e
  * self-verify its output before returning it. */
 static inline int protocols_verify(signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t l);
 
+/* Probe structured basis-change mutants of a candidate signature. The
+ * observed accepted mutants flip top matrix bits (bit f-3 and nearby joint
+ * patterns) while staying inside the verifier bound. Return 1 if any
+ * probed mutant verifies; the caller then discards the candidate and
+ * re-signs with a fresh commitment. This covers only the probed bit-flip
+ * patterns, not alternative auxiliary-isogeny representations. */
+static inline int signature_has_accepted_mutant(signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t l, int f) {
+  int low = f - 6;
+  if (low < 0) low = 0;
+  for (int bit = 127; bit >= low; bit--) {
+    for (int e = 0; e < 4; e++) {
+      signature_t mutant = *sig;
+      mutant.mat_Bchall_can_to_B_chall[e >> 1][e & 1][bit >> 6] ^= (1ULL << (bit & 63));
+      if (protocols_verify(&mutant, pk, m, l)) return 1;
+    }
+  }
+  const int planes[4] = { f - 3, f - 4, f - 5, f - 6 };
+  for (int p = 0; p < 4; p++) {
+    int bit = planes[p];
+    if (bit < 0) continue;
+    for (int mask = 3; mask < 16; mask++) {
+      if ((mask & (mask - 1)) == 0) continue; /* singletons probed above */
+      signature_t mutant = *sig;
+      for (int e = 0; e < 4; e++) {
+        if (mask & (1 << e)) {
+          mutant.mat_Bchall_can_to_B_chall[e >> 1][e & 1][bit >> 6] ^= (1ULL << (bit & 63));
+        }
+      }
+      if (protocols_verify(&mutant, pk, m, l)) return 1;
+    }
+  }
+  return 0;
+}
+
 /* Clear the top two bits (f-1 and f-2, f = 128-backtracking) of each
- * basis-change matrix entry to meet the verifier's bound. The caller
- * retries with a fresh commitment if the normalized signature fails
- * verification. The bound only excludes encodings outside its range. */
+ * basis-change matrix entry to meet the verifier's bound, self-verify, and
+ * probe structured mutants. The caller retries with a fresh commitment if
+ * the normalized signature fails verification or a probed mutant verifies.
+ * The bound only excludes encodings outside its range. */
 static inline int canonicalize_and_check_signature(signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t l) {
   int f = SQIsign_response_length + HD_extra_torsion - (int)sig->backtracking;
   if (f < 2) return 0;
@@ -451,7 +486,8 @@ static inline int canonicalize_and_check_signature(signature_t *sig, const publi
       }
     }
   }
-  return protocols_verify(sig, pk, m, l);
+  if (!protocols_verify(sig, pk, m, l)) return 0;
+  return !signature_has_accepted_mutant(sig, pk, m, l, f);
 }
 
 static inline int protocols_sign(signature_t *sig, const public_key_t *pk, secret_key_t *sk, const unsigned char *m, size_t l) {
