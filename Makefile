@@ -26,24 +26,31 @@ endif
 
 # --- CUDA detection --------------------------------------------------------
 # CUDA_PATH can be overridden to point at the toolkit prefix.
-NVCC := $(shell command -v nvcc 2>/dev/null || echo $(CUDA_PATH)/bin/nvcc)
-ifeq ($(shell test -x "$(NVCC)" && echo 1),1)
-  HAVE_CUDA := 1
-  # toolkit prefix = $(NVCC)/../.. (e.g. /usr/local/cuda-13.3/bin/nvcc)
-  CUDA_PATH := $(abspath $(NVCC)/../..)
-else
-  HAVE_CUDA := 0
+# HAVE_CUDA=0 skips CUDA tool probes for an explicit CPU-only build.
+ifneq ($(HAVE_CUDA),0)
+  NVCC := $(or $(shell command -v nvcc 2>/dev/null),$(if $(CUDA_PATH),$(CUDA_PATH)/bin/nvcc))
+  ifeq ($(shell test -x "$(NVCC)" && echo 1),1)
+    HAVE_CUDA := 1
+    # toolkit prefix = $(NVCC)/../.. (e.g. /usr/local/cuda-13.3/bin/nvcc)
+    CUDA_PATH := $(abspath $(NVCC)/../..)
+  else
+    HAVE_CUDA := 0
+  endif
 endif
 
 # GPUs to target with the CUDA backend (override with CUDA_ARCH=...).
 # Default: ONLY the installed GPU's native arch (via nvidia-smi) — keeps
 # ptxas fast on big kernels. Add portable PTX (and/or more sm_XX codes) with:
 #   make CUDA_ARCH="-gencode arch=compute_75,code=sm_75 -gencode arch=compute_90,code=compute_90"
-CUDA_ARCH_DETECT := $(shell nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d ' .')
-ifneq ($(CUDA_ARCH_DETECT),)
-CUDA_ARCH ?= -gencode arch=compute_$(CUDA_ARCH_DETECT),code=sm_$(CUDA_ARCH_DETECT)
-else
-CUDA_ARCH ?= -gencode arch=compute_75,code=sm_75
+ifeq ($(HAVE_CUDA),1)
+  ifeq ($(origin CUDA_ARCH),undefined)
+    CUDA_ARCH_DETECT := $(shell nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d ' .')
+    ifneq ($(CUDA_ARCH_DETECT),)
+      CUDA_ARCH := -gencode arch=compute_$(CUDA_ARCH_DETECT),code=sm_$(CUDA_ARCH_DETECT)
+    else
+      CUDA_ARCH := -gencode arch=compute_75,code=sm_75
+    endif
+  endif
 endif
 
 # ptxas optimization level for device code. -O2 compiles several times faster

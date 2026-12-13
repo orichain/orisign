@@ -156,27 +156,38 @@ git_meta() {
     fi
 }
 
+archive_tree() (
+    cd "$REPO" || exit 1
+    tar -cf "$1" \
+        --exclude='./.git' --exclude='.git' \
+        --exclude='./draft' --exclude='draft' \
+        --exclude='./integrationtest' --exclude='integrationtest' \
+        --exclude='./.env*' --exclude='.env*' \
+        --exclude='*.key' --exclude='*.pem' \
+        --exclude='*.o' --exclude='*.a' --exclude='*.so' --exclude='*.dylib' \
+        --exclude='*.core' --exclude='.cache' \
+        --exclude='compile_commands.json' --exclude='clangd.core' \
+        --exclude='fc-cache.core' \
+        --exclude='./orisign' \
+        --exclude='./bench_mlkem' --exclude='./bench_gpu_verify' \
+        --exclude='./test_sig_attacks' --exclude='./test_sig_attacks_asan' \
+        --exclude='./test_forgery' \
+        --exclude='./test/test_orisign' --exclude='./test/test_attack' \
+        .
+)
+
 copy_tree() {
+    if (set -o pipefail) 2>/dev/null; then
+        (
+            set -o pipefail
+            archive_tree - | tar -xf - -C "$BUILD_DIR"
+        )
+        return $?
+    fi
+
+    # Keep separate exit statuses on shells without pipefail.
     tarball="$LOG_DIR/source.tar"
-    if ! (
-        cd "$REPO" || exit 1
-        tar -cf "$tarball" \
-            --exclude='./.git' --exclude='.git' \
-            --exclude='./draft' --exclude='draft' \
-            --exclude='./integrationtest' --exclude='integrationtest' \
-            --exclude='./.env*' --exclude='.env*' \
-            --exclude='*.key' --exclude='*.pem' \
-            --exclude='*.o' --exclude='*.a' --exclude='*.so' --exclude='*.dylib' \
-            --exclude='*.core' --exclude='.cache' \
-            --exclude='compile_commands.json' --exclude='clangd.core' \
-            --exclude='fc-cache.core' \
-            --exclude='./orisign' \
-            --exclude='./bench_mlkem' --exclude='./bench_gpu_verify' \
-            --exclude='./test_sig_attacks' --exclude='./test_sig_attacks_asan' \
-            --exclude='./test_forgery' \
-            --exclude='./test/test_orisign' --exclude='./test/test_attack' \
-            .
-    ); then
+    if ! archive_tree "$tarball"; then
         rm -f "$tarball"
         return 1
     fi
@@ -245,11 +256,14 @@ skip_step() {
 make_step() {
     step=$1
     target=$2
-    if [ -n "${CC:-}" ]; then
-        run_step "$step" "$MAKE_CMD" -C "$BUILD_DIR" "$target" -j"$JOBS" CC="$CC"
-    else
-        run_step "$step" "$MAKE_CMD" -C "$BUILD_DIR" "$target" -j"$JOBS"
+    set -- "$MAKE_CMD" -C "$BUILD_DIR" "$target" -j"$JOBS"
+    if [ "$CPU_ONLY" -eq 1 ]; then
+        set -- "$@" HAVE_CUDA=0
     fi
+    if [ -n "${CC:-}" ]; then
+        set -- "$@" "CC=$CC"
+    fi
+    run_step "$step" "$@"
 }
 
 run_asan() {
@@ -315,7 +329,7 @@ prepare_run() {
         die "copy is missing Makefile"
     fi
     write_meta
-    if ! run_step clean "$MAKE_CMD" -C "$BUILD_DIR" clean; then
+    if ! make_step clean clean; then
         rm -rf "$BUILD_DIR"
         die "make clean failed in the isolated copy"
     fi
