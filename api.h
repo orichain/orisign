@@ -57,11 +57,17 @@ static inline int sqisign_keypair(unsigned char *pk, unsigned char *sk) {
   public_key_t pkt = { 0 };
   if (pk == NULL || sk == NULL) return -1;
   secret_key_init(&skt);
-  ret = !protocols_keygen(&pkt, &skt);
+  ret = protocols_keygen(&pkt, &skt);
+  if (!ret) {
+    memset(pk, 0, CRYPTO_PUBLICKEYBYTES);
+    memset(sk, 0, CRYPTO_SECRETKEYBYTES);
+    secret_key_finalize(&skt);
+    return -1;
+  }
   secret_key_to_bytes((char *)sk, &skt, &pkt);
   public_key_to_bytes((char *)pk, &pkt);
   secret_key_finalize(&skt);
-  return ret;
+  return 0;
 }
 
 static inline int sqisign_sign(unsigned char *sm, unsigned long long *smlen, const unsigned char *m, unsigned long long mlen, const unsigned char *sk) {

@@ -494,15 +494,20 @@ static inline int _fixed_degree_isogeny_impl(
   ri_params.algebra = &QUATALG_PINFTY;
   ret = quat_represent_integer(&theta, &tmp, 1, &ri_params);
   assert(!ibz_is_even(&tmp));
-  if (!ret) {
-    printf("represent integer failed for the alternate order number %d and for "
-        "a target of "
-        "size %d for a u of size %d with length = "
-        "%u \n",
-        index_alternate_order,
-        ibz_bitsize(&tmp),
-        ibz_bitsize(u),
-        length);
+  if (ret <= 0) {
+    if (ret == 0) {
+      printf("represent integer failed for the alternate order number %d and for "
+          "a target of "
+          "size %d for a u of size %d with length = "
+          "%u \n",
+          index_alternate_order,
+          ibz_bitsize(&tmp),
+          ibz_bitsize(u),
+          length);
+    }
+    quat_alg_elem_finalize(&order_hnf.z);
+    quat_alg_elem_finalize(&order_hnf.t);
+    quat_lattice_finalize(&order_hnf.order);
     goto cleanup;
   }
   quat_lideal_create(lideal, &theta, u, &order_hnf.order, &QUATALG_PINFTY);
@@ -566,7 +571,7 @@ static inline int _fixed_degree_isogeny_impl(
       file_name, line_num, 
 #endif
       length, &E00, &dim_two_ker, true, E34, P12, numP);
-  if (!ret) goto cleanup;
+  if (ret <= 0) goto cleanup;
   assert(length);
   ret = (int)length;
 cleanup:
@@ -655,7 +660,9 @@ static inline int dim2id2iso_ideal_to_isogeny_clapotis(
       file_name, line_num, 
 #endif
       &idealu, u, true, &Fu_codomain, pushed_points, sizeof(pushed_points) / sizeof(*pushed_points), index_order1);
-  if (!ret) {
+  if (ret <= 0) {
+    quat_left_ideal_finalize(&idealu);
+    quat_left_ideal_finalize(&idealv);
     goto cleanup;
   }
   resu32_2_t tpot2;
@@ -684,7 +691,9 @@ static inline int dim2id2iso_ideal_to_isogeny_clapotis(
       file_name, line_num, 
 #endif
       &idealv, v, true, &Fv_codomain, pushed_points, sizeof(pushed_points) / sizeof(*pushed_points), index_order2);
-  if (!ret) {
+  if (ret <= 0) {
+    quat_left_ideal_finalize(&idealu);
+    quat_left_ideal_finalize(&idealv);
     goto cleanup;
   }
   test_point_order_twof_2(
@@ -748,7 +757,7 @@ static inline int dim2id2iso_ideal_to_isogeny_clapotis(
       file_name, line_num, 
 #endif
       exp, &E01, &ker, false, &theta_codomain, pushed_points, sizeof(pushed_points) / sizeof(*pushed_points));
-  if (!ret) {
+  if (ret <= 0) {
     goto cleanup;
   }
   theta_couple_point_t T1, T2, T1m2;

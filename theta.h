@@ -562,19 +562,17 @@ static inline void select_base_change_matrix(basis_change_matrix_t *M, const bas
       fp2_select(&M->m[i][j], &M1->m[i][j], &FP2_CONSTANTS[M2->m[i][j]], option);
 }
 
-static inline unsigned char sample_random_index(void) {
-  unsigned char seed_arr[4] = { 0, 0, 0, 0 };
+static inline int sample_random_index(unsigned char *index_out) {
+  unsigned char seed_arr[4];
   uint32_t seed;
   do {
-    /* On RNG failure fall back to a zero seed (deterministic index 0):
-     * this only picks a splitting representative during signing, so a
-     * wrong index is harmless, unlike using uninitialized stack bytes. */
-    if (randombytes(seed_arr, 4) != 0) memset(seed_arr, 0, sizeof(seed_arr));
+    if (randombytes(seed_arr, 4) != 0) return 0;
     seed = ((uint32_t)seed_arr[0] | ((uint32_t)seed_arr[1] << 8) | ((uint32_t)seed_arr[2] << 16) | ((uint32_t)seed_arr[3] << 24));
   } while (seed >= 4294967292U);
   uint32_t secret_index = seed - (((uint64_t)seed * 2863311531U) >> 34) * 6;
   assert(secret_index == seed % 6);
-  return (unsigned char)secret_index;
+  *index_out = (unsigned char)secret_index;
+  return 1;
 }
 
 static inline void set_base_change_matrix_from_precomp(basis_change_matrix_t *res, const precomp_basis_change_matrix_t *M) {
@@ -601,7 +599,7 @@ static inline void base_change_matrix_multiplication(basis_change_matrix_t *res,
   *res = tmp;
 }
 
-static inline bool splitting_compute(theta_splitting_t *out, const theta_structure_t *A, int zero_index, bool randomize) {
+static inline int splitting_compute(theta_splitting_t *out, const theta_structure_t *A, int zero_index, bool randomize) {
   uint32_t ctl;
   uint32_t count = 0;
   fp2_t U_cst, t1, t2;
@@ -626,7 +624,8 @@ static inline bool splitting_compute(theta_splitting_t *out, const theta_structu
     }
   }
   if (randomize) {
-    unsigned char secret_index = sample_random_index();
+    unsigned char secret_index;
+    if (!sample_random_index(&secret_index)) return -1;
     basis_change_matrix_t Mrandom;
     set_base_change_matrix_from_precomp(&Mrandom, &NORMALIZATION_TRANSFORMS[0]);
     for (unsigned char i = 1; i < 6; i++) {
@@ -805,7 +804,8 @@ static inline int _theta_chain_compute_impl(
     theta = step.codomain;
   }
   theta_splitting_t last_step;
-  bool is_split = splitting_compute(&last_step, &theta, extra_torsion ? 8 : -1, randomize);
+  int is_split = splitting_compute(&last_step, &theta, extra_torsion ? 8 : -1, randomize);
+  if (is_split < 0) return -1;
   if (!is_split) {
     return 0;
   }

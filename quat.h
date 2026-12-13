@@ -278,7 +278,10 @@ static inline int quat_represent_integer(quat_alg_elem_t *gamma, const ibz_t *n_
   ibz_div(&counter, &temp, &adjusted_n_gamma, &temp);
   while (!found && ibz_cmp(&counter, &ibz_const_zero) != 0) {
     ibz_sub(&counter, &counter, &ibz_const_one);
-    ibz_rand_interval(&coeffs[2], &ibz_const_one, &bound);
+    if (!ibz_rand_interval(&coeffs[2], &ibz_const_one, &bound)) {
+      found = -1;
+      goto cleanup;
+    }
     ibz_mul(&cornacchia_target, &coeffs[2], &coeffs[2]);
     ibz_mul(&temp, &cornacchia_target, &(params->algebra->p));
     ibz_sub(&temp, &adjusted_n_gamma, &temp);
@@ -288,7 +291,10 @@ static inline int quat_represent_integer(quat_alg_elem_t *gamma, const ibz_t *n_
     if (ibz_cmp(&temp, &ibz_const_zero) == 0) {
       continue;
     }
-    ibz_rand_interval(&coeffs[3], &ibz_const_one, &temp);
+    if (!ibz_rand_interval(&coeffs[3], &ibz_const_one, &temp)) {
+      found = -1;
+      goto cleanup;
+    }
     ibz_mul(&temp, &coeffs[3], &coeffs[3]);
     ibz_mul(&temp, &q, &temp);
     ibz_add(&cornacchia_target, &cornacchia_target, &temp);
@@ -310,7 +316,7 @@ static inline int quat_represent_integer(quat_alg_elem_t *gamma, const ibz_t *n_
       else found = (ibz_cmp(&temp, &ibz_const_one) == 0);
     }
   }
-  if (found) {
+  if (found == 1) {
     ibz_mat_4x4_eval(&coeffs, &(((params->order)->order).basis), &coeffs);
     ibz_copy(&gamma->coord[0], &coeffs[0]);
     ibz_copy(&gamma->coord[1], &coeffs[1]);
@@ -318,6 +324,7 @@ static inline int quat_represent_integer(quat_alg_elem_t *gamma, const ibz_t *n_
     ibz_copy(&gamma->coord[3], &coeffs[3]);
     ibz_copy(&gamma->denom, &(((params->order)->order).denom));
   }
+cleanup:
   ibz_finalize(&counter);
   ibz_finalize(&bound);
   ibz_finalize(&temp);
@@ -530,7 +537,12 @@ static inline int quat_sampling_random_ideal_O0_given_norm(quat_left_ideal_t *li
     while (!found) {
       ibz_set(&gen.coord[0], 0);
       ibz_sub(&n_temp, norm, &ibz_const_one);
-      for (int i = 1; i < 4; i++) ibz_rand_interval(&gen.coord[i], &ibz_const_zero, &n_temp);
+      for (int i = 1; i < 4; i++) {
+        if (!ibz_rand_interval(&gen.coord[i], &ibz_const_zero, &n_temp)) {
+          found = -1;
+          goto cleanup;
+        }
+      }
       quat_alg_norm(&n_temp, &norm_d, &gen, (params->algebra));
       assert(ibz_is_one(&norm_d));
       ibz_neg(&disc, &n_temp);
@@ -543,12 +555,16 @@ static inline int quat_sampling_random_ideal_O0_given_norm(quat_left_ideal_t *li
     assert(!ibz_is_zero(norm));
     ibz_mul(&n_temp, prime_cofactor, norm);
     found = quat_represent_integer(&gen, &n_temp, 0, params);
+    if (found < 0) goto cleanup;
     found = found && !quat_alg_elem_is_zero(&gen);
   }
   found = 0;
   while (!found) {
     for (int i = 0; i < 4; i++) {
-      ibz_rand_interval(&gen_rerand.coord[i], &ibz_const_one, norm);
+      if (!ibz_rand_interval(&gen_rerand.coord[i], &ibz_const_one, norm)) {
+        found = -1;
+        goto cleanup;
+      }
     }
     quat_alg_norm(&n_temp, &norm_d, &gen_rerand, (params->algebra));
     assert(ibz_is_one(&norm_d));
@@ -559,6 +575,7 @@ static inline int quat_sampling_random_ideal_O0_given_norm(quat_left_ideal_t *li
   quat_alg_mul(&gen, &gen, &gen_rerand, (params->algebra));
   quat_lideal_create(lideal, &gen, norm, &((params->order)->order), (params->algebra));
   assert(ibz_cmp(norm, &(lideal->norm)) == 0);
+cleanup:
   ibz_finalize(&n_temp);
   quat_alg_elem_finalize(&gen);
   quat_alg_elem_finalize(&gen_rerand);
@@ -807,10 +824,13 @@ static inline int quat_lideal_prime_norm_reduced_equivalent(quat_left_ideal_t *l
   equiv_num_iter = equiv_num_iter * equiv_num_iter;
   while (!found && ctr < equiv_num_iter) {
     ctr++;
-    ibz_rand_interval_minm_m(&new_alpha.coord[0], equiv_bound_coeff);
-    ibz_rand_interval_minm_m(&new_alpha.coord[1], equiv_bound_coeff);
-    ibz_rand_interval_minm_m(&new_alpha.coord[2], equiv_bound_coeff);
-    ibz_rand_interval_minm_m(&new_alpha.coord[3], equiv_bound_coeff);
+    if (!ibz_rand_interval_minm_m(&new_alpha.coord[0], equiv_bound_coeff) ||
+        !ibz_rand_interval_minm_m(&new_alpha.coord[1], equiv_bound_coeff) ||
+        !ibz_rand_interval_minm_m(&new_alpha.coord[2], equiv_bound_coeff) ||
+        !ibz_rand_interval_minm_m(&new_alpha.coord[3], equiv_bound_coeff)) {
+      found = -1;
+      goto cleanup;
+    }
     quat_qf_eval(&tmp, &gram, &new_alpha.coord);
     ibz_div(&tmp, &remainder, &tmp, &adjusted_norm);
     assert(ibz_is_zero(&remainder));
@@ -827,6 +847,7 @@ static inline int quat_lideal_prime_norm_reduced_equivalent(quat_left_ideal_t *l
     }
   }
   assert(found);
+cleanup:
   ibz_finalize(&tmp);
   ibz_finalize(&remainder);
   ibz_finalize(&adjusted_norm);

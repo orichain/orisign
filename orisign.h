@@ -20,13 +20,23 @@ static inline int protocols_keygen(public_key_t *pk, secret_key_t *sk) {
   int found = 0;
   ec_basis_t B_0_two;
   while (!found) {
-    found = quat_sampling_random_ideal_O0_given_norm(&sk->secret_ideal, &SEC_DEGREE, 1, &QUAT_represent_integer_params, NULL);
-    found = found && quat_lideal_prime_norm_reduced_equivalent(&sk->secret_ideal, &QUATALG_PINFTY, QUAT_primality_num_iter, QUAT_equiv_bound_coeff);
-    found = found && dim2id2iso_arbitrary_isogeny_evaluation(
+    int step = quat_sampling_random_ideal_O0_given_norm(&sk->secret_ideal, &SEC_DEGREE, 1, &QUAT_represent_integer_params, NULL);
+    if (step < 0) return 0;
+    found = step;
+    if (found) {
+      step = quat_lideal_prime_norm_reduced_equivalent(&sk->secret_ideal, &QUATALG_PINFTY, QUAT_primality_num_iter, QUAT_equiv_bound_coeff);
+      if (step < 0) return 0;
+      found = step;
+    }
+    if (found) {
+      step = dim2id2iso_arbitrary_isogeny_evaluation(
 #if DEBUG_MODINV
-        __FILE__, __LINE__, 
+          __FILE__, __LINE__, 
 #endif
-        &B_0_two, &sk->curve, &sk->secret_ideal);
+          &B_0_two, &sk->curve, &sk->secret_ideal);
+      if (step < 0) return 0;
+      found = step;
+    }
   }
   resu32_3_t res;
   test_point_order_twof_3(
@@ -57,16 +67,18 @@ static inline int protocols_keygen(public_key_t *pk, secret_key_t *sk) {
   return found;
 }
 
-static inline bool commit(ec_curve_t *E_com, ec_basis_t *basis_even_com, quat_left_ideal_t *lideal_com) {
-  bool found = false;
-  found = quat_sampling_random_ideal_O0_given_norm(lideal_com, &COM_DEGREE, 1, &QUAT_represent_integer_params, NULL);
-  found = found && quat_lideal_prime_norm_reduced_equivalent(lideal_com, &QUATALG_PINFTY, QUAT_primality_num_iter, QUAT_equiv_bound_coeff);
-  found = found && dim2id2iso_arbitrary_isogeny_evaluation(
+static inline int commit(ec_curve_t *E_com, ec_basis_t *basis_even_com, quat_left_ideal_t *lideal_com) {
+  int found = quat_sampling_random_ideal_O0_given_norm(lideal_com, &COM_DEGREE, 1, &QUAT_represent_integer_params, NULL);
+  if (found < 0) return -1;
+  if (!found) return 0;
+  found = quat_lideal_prime_norm_reduced_equivalent(lideal_com, &QUATALG_PINFTY, QUAT_primality_num_iter, QUAT_equiv_bound_coeff);
+  if (found < 0) return -1;
+  if (!found) return 0;
+  return dim2id2iso_arbitrary_isogeny_evaluation(
 #if DEBUG_MODINV
       __FILE__, __LINE__, 
 #endif
       basis_even_com, E_com, lideal_com);
-  return found;
 }
 
 static inline void hash_to_challenge(scalar_t *scalar, const public_key_t *pk, const ec_curve_t *com_curve, const unsigned char *message, size_t length) {
@@ -121,18 +133,19 @@ static inline void compute_challenge_ideal_signature(quat_left_ideal_t *lideal_c
   ibz_vec_2_finalize(&vec);
 }
 
-static inline void sample_response(quat_alg_elem_t *x, const quat_lattice_t *lattice, const ibz_t *lattice_content) {
+static inline int sample_response(quat_alg_elem_t *x, const quat_lattice_t *lattice, const ibz_t *lattice_content) {
   ibz_t bound;
   ibz_init(&bound);
   ibz_pow(&bound, &ibz_const_two, SQIsign_response_length);
   ibz_sub(&bound, &bound, &ibz_const_one);
   ibz_mul(&bound, &bound, lattice_content);
-  int ok __attribute__((unused)) = quat_lattice_sample_from_ball(x, lattice, &QUATALG_PINFTY, &bound);
+  int ok = quat_lattice_sample_from_ball(x, lattice, &QUATALG_PINFTY, &bound);
   assert(ok);
   ibz_finalize(&bound);
+  return ok ? 1 : -1;
 }
 
-static inline void compute_response_quat_element(quat_alg_elem_t *resp_quat, ibz_t *lattice_content, const secret_key_t *sk, const quat_left_ideal_t *lideal_chall_two, const quat_left_ideal_t *lideal_commit) {
+static inline int compute_response_quat_element(quat_alg_elem_t *resp_quat, ibz_t *lattice_content, const secret_key_t *sk, const quat_left_ideal_t *lideal_chall_two, const quat_left_ideal_t *lideal_commit) {
   quat_left_ideal_t lideal_chall_secret;
   quat_lattice_t lattice_hom_chall_to_com, lat_commit;
   quat_left_ideal_init(&lideal_chall_secret);
@@ -142,10 +155,11 @@ static inline void compute_response_quat_element(quat_alg_elem_t *resp_quat, ibz
   quat_lattice_conjugate_without_hnf(&lat_commit, &(lideal_commit->lattice));
   quat_lattice_intersect(&lattice_hom_chall_to_com, &lideal_chall_secret.lattice, &lat_commit);
   ibz_mul(lattice_content, &lideal_chall_secret.norm, &lideal_commit->norm);
-  sample_response(resp_quat, &lattice_hom_chall_to_com, lattice_content);
+  int st = sample_response(resp_quat, &lattice_hom_chall_to_com, lattice_content);
   quat_left_ideal_finalize(&lideal_chall_secret);
   quat_lattice_finalize(&lat_commit);
   quat_lattice_finalize(&lattice_hom_chall_to_com);
+  return st;
 }
 
 static inline void compute_backtracking_signature(signature_t *sig, quat_alg_elem_t *resp_quat, ibz_t *lattice_content, ibz_t *remain) {
@@ -203,16 +217,16 @@ static inline int evaluate_random_aux_isogeny_signature(ec_curve_t *E_aux, ec_ba
   quat_left_ideal_init(&lideal_aux);
   quat_left_ideal_init(&lideal_aux_resp_com);
   int found = quat_sampling_random_ideal_O0_given_norm(&lideal_aux, norm, 0, &QUAT_represent_integer_params, &QUAT_prime_cofactor);
-  if (found) {
+  if (found > 0) {
     quat_lideal_inter(&lideal_aux_resp_com, lideal_com_resp, &lideal_aux, &QUATALG_PINFTY);
     found = dim2id2iso_arbitrary_isogeny_evaluation(
 #if DEBUG_MODINV
         __FILE__, __LINE__, 
 #endif
         B_aux, E_aux, &lideal_aux_resp_com);
-    quat_left_ideal_finalize(&lideal_aux_resp_com);
-    quat_left_ideal_finalize(&lideal_aux);
   }
+  quat_left_ideal_finalize(&lideal_aux_resp_com);
+  quat_left_ideal_finalize(&lideal_aux);
   return found;
 }
 
@@ -251,11 +265,12 @@ static inline int compute_dim2_isogeny_challenge(theta_couple_curve_with_basis_t
   ec_point_init(&Tev2->P2);
   ec_point_init(&Tev1m2->P2);
   theta_couple_curve_t codomain_product;
-  if (!theta_chain_compute_and_eval_randomized(
+  int chain_ret = theta_chain_compute_and_eval_randomized(
 #if DEBUG_MODINV
         __FILE__, __LINE__, 
 #endif
-        pow_dim2_deg_resp, &EcomXEaux, &dim_two_ker, true, &codomain_product, pushed_points, sizeof(pushed_points) / sizeof(*pushed_points))) return 0;
+        pow_dim2_deg_resp, &EcomXEaux, &dim_two_ker, true, &codomain_product, pushed_points, sizeof(pushed_points) / sizeof(*pushed_points));
+  if (chain_ret <= 0) return chain_ret;
   assert(test_couple_point_order_twof(
 #if DEBUG_MODINV
         __FILE__, __LINE__, 
@@ -449,6 +464,7 @@ static inline int canonicalize_and_check_signature(signature_t *sig, const publi
 
 static inline int protocols_sign(signature_t *sig, const public_key_t *pk, secret_key_t *sk, const unsigned char *m, size_t l) {
   int ret = 0;
+  int hard_fail = 0;
   int canon_attempts = 0;
   int reduced_order = 0;
   uint_fast8_t pow_dim2_deg_resp;
@@ -474,6 +490,10 @@ static inline int protocols_sign(signature_t *sig, const public_key_t *pk, secre
     ret = 0;
   while (!ret) {
     ret = commit(&Ecom_Eaux.E1, &Ecom_Eaux.B1, &lideal_commit);
+    if (ret < 0) {
+      hard_fail = 1;
+      break;
+    }
     if (!ret) {
       continue;
     }
@@ -481,13 +501,21 @@ static inline int protocols_sign(signature_t *sig, const public_key_t *pk, secre
     quat_left_ideal_t lideal_chall_two;
     quat_left_ideal_init(&lideal_chall_two);
     compute_challenge_ideal_signature(&lideal_chall_two, sig, sk);
-    compute_response_quat_element(&resp_quat, &lattice_content, sk, &lideal_chall_two, &lideal_commit);
+    ret = compute_response_quat_element(&resp_quat, &lattice_content, sk, &lideal_chall_two, &lideal_commit);
     quat_left_ideal_finalize(&lideal_chall_two);
+    if (ret < 0) {
+      hard_fail = 1;
+      break;
+    }
     compute_backtracking_signature(sig, &resp_quat, &lattice_content, &remain);
     pow_dim2_deg_resp = compute_random_aux_norm_and_helpers(sig, &random_aux_norm, &degree_resp_inv, &remain, &lattice_content, &resp_quat, &lideal_com_resp, &lideal_commit);
     if (pow_dim2_deg_resp > 0) {
       ret =
         evaluate_random_aux_isogeny_signature(&Ecom_Eaux.E2, &Ecom_Eaux.B2, &random_aux_norm, &lideal_com_resp);
+      if (ret < 0) {
+        hard_fail = 1;
+        break;
+      }
       if (!ret) {
         continue;
       }
@@ -501,6 +529,10 @@ static inline int protocols_sign(signature_t *sig, const public_key_t *pk, secre
           &Ecom_Eaux.B2, TORSION_EVEN_POWER - reduced_order, &Ecom_Eaux.B2, &Ecom_Eaux.E2
           );
       ret = compute_dim2_isogeny_challenge(&Eaux2_Echall2, &Ecom_Eaux, &degree_resp_inv, pow_dim2_deg_resp, sig->two_resp_length, reduced_order);
+      if (ret < 0) {
+        hard_fail = 1;
+        break;
+      }
       if (!ret) continue;
     } else {
       copy_curve(&Eaux2_Echall2.E1, &Ecom_Eaux.E1);
@@ -523,6 +555,7 @@ static inline int protocols_sign(signature_t *sig, const public_key_t *pk, secre
     }
     if (!compute_challenge_codomain_signature(sig, sk, &E_chall, &Eaux2_Echall2.E2, &Eaux2_Echall2.B2)) assert(0);
   }
+  if (hard_fail) break;
   set_aux_curve_signature(sig, &Eaux2_Echall2.E1);
   compute_and_set_basis_change_matrix(sig, &Eaux2_Echall2.B1, &Eaux2_Echall2.B2, &Eaux2_Echall2.E1, &E_chall, reduced_order);
   if (!canonicalize_and_check_signature(sig, pk, m, l)) {
@@ -534,6 +567,7 @@ static inline int protocols_sign(signature_t *sig, const public_key_t *pk, secre
     if (++canon_attempts < 64) retry_canon = 1;
   }
   } while (retry_canon);
+  if (hard_fail) ret = 0;
   quat_alg_elem_finalize(&resp_quat);
   quat_left_ideal_finalize(&lideal_commit);
   quat_left_ideal_finalize(&lideal_com_resp);
