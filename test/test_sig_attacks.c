@@ -25,6 +25,7 @@
  *  15. GPU host API robustness (NULL/empty/oversize/mixed batches)
  *  16. adversarial curves/hints (deep verify path;
  *      must reject AND terminate — run under a timeout)
+ *  17. message-ID stability and the application replay contract
  *
  * Every mutated case must be rejected.  An ACCEPTED mutant is a real
  * vulnerability and fails the harness.
@@ -120,6 +121,46 @@ static void check_api(const char *name, const unsigned char *msg, size_t msglen,
            expect ? "accept" : "reject");
     g_fails++;
   }
+}
+
+/* Message-ID contract helper: each check must hold for the harness to pass. */
+static void check_id(int cond, const char *name) {
+  g_cases++;
+  if (!cond) {
+    printf("  [FAIL] %-58s\n", name);
+    g_fails++;
+  }
+}
+
+/* Minimal model of the application-layer replay registry: verification must
+ * succeed before an ID is inserted, and a second signature encoding for the
+ * same (pk, payload) must be reported as a duplicate. */
+#define ID_REG_MAX 8
+static unsigned char id_reg[ID_REG_MAX][ORISIGN_MESSAGE_ID_BYTES];
+static size_t id_reg_count = 0;
+
+static int id_reg_find(const unsigned char *id) {
+  for (size_t i = 0; i < id_reg_count; i++) {
+    if (memcmp(id_reg[i], id, ORISIGN_MESSAGE_ID_BYTES) == 0) return (int)i;
+  }
+  return -1;
+}
+
+static void id_reg_insert(const unsigned char *id) {
+  if (id_reg_count < ID_REG_MAX) {
+    memcpy(id_reg[id_reg_count], id, ORISIGN_MESSAGE_ID_BYTES);
+    id_reg_count++;
+  }
+}
+
+/* Returns 1 accepted, 2 duplicate, 0 rejected (verification failed). */
+static int id_admit(const unsigned char *pkbytes, const unsigned char *m, size_t mlen,
+                    const unsigned char *sig) {
+  unsigned char id[ORISIGN_MESSAGE_ID_BYTES];
+  if (sqisign_verify_with_message_id(id, m, mlen, sig, CRYPTO_BYTES, pkbytes) != 0) return 0;
+  if (id_reg_find(id) >= 0) return 2;
+  id_reg_insert(id);
+  return 1;
 }
 
 static void set_fp2_small(fp2_t *x, uint64_t re, uint64_t im) {
@@ -776,6 +817,116 @@ int main(void) {
     check_case("E_aux A=0 (j=0 curve)", &pkt, &t, (const unsigned char *)msg, msglen, 0);
     t = sig; set_fp2_small(&t.E_aux_A, 2, 0); t.hint_aux = 0;
     check_case("E_aux A=2 (forbidden)", &pkt, &t, (const unsigned char *)msg, msglen, 0);
+  }
+
+  /* 17. Message-ID stability and the application replay contract. The ID
+   * must depend only on the serialized public key and the signed payload,
+   * never on the signature bytes, and a failed verification must not write
+   * it. A second valid encoding for the same (pk, payload) must be a
+   * duplicate at the admission layer. */
+  printf("17. message-ID stability and replay contract\n");
+  {
+    static const unsigned char idmsg[] = "message-id replay contract payload";
+    const size_t idlen = sizeof(idmsg) - 1;
+    static const unsigned char othermsg[] = "message-id replay contract payload!";
+    const size_t otherlen = sizeof(othermsg) - 1;
+    unsigned char sma[CRYPTO_BYTES + sizeof(idmsg) - 1];
+    unsigned char smb[CRYPTO_BYTES + sizeof(idmsg) - 1];
+    unsigned char smc[CRYPTO_BYTES + sizeof(othermsg) - 1];
+    unsigned char smk2[CRYPTO_BYTES + sizeof(idmsg) - 1];
+    unsigned char ida[ORISIGN_MESSAGE_ID_BYTES], idb[ORISIGN_MESSAGE_ID_BYTES];
+    unsigned char idc[ORISIGN_MESSAGE_ID_BYTES], idk2[ORISIGN_MESSAGE_ID_BYTES];
+    unsigned char probe[ORISIGN_MESSAGE_ID_BYTES], sentinel[ORISIGN_MESSAGE_ID_BYTES];
+    unsigned long long llen = 0;
+    int ok = 1;
+    memset(sentinel, 0xAA, sizeof(sentinel));
+
+    ok = ok && sqisign_sign(sma, &llen, idmsg, idlen, sk) == 0 && llen == CRYPTO_BYTES + idlen;
+    ok = ok && sqisign_sign(smb, &llen, idmsg, idlen, sk) == 0 && llen == CRYPTO_BYTES + idlen;
+    ok = ok && sqisign_sign(smc, &llen, othermsg, otherlen, sk) == 0 && llen == CRYPTO_BYTES + otherlen;
+    ok = ok && sqisign_sign(smk2, &llen, idmsg, idlen, sk2) == 0 && llen == CRYPTO_BYTES + idlen;
+    check_id(ok, "sign message-ID cases");
+
+    /* Two independently generated honest signatures stand in for an
+     * accepted mutant: the ID depends only on pk and payload, so any
+     * accepted alternate encoding yields the same ID. The historical
+     * same-message mutant is not reproduced here. */
+    check_id(sqisign_verify(idmsg, idlen, sma, CRYPTO_BYTES, pk) == 0 &&
+             sqisign_verify(idmsg, idlen, smb, CRYPTO_BYTES, pk) == 0,
+             "both independent signatures verify");
+    check_id(memcmp(sma, smb, CRYPTO_BYTES) != 0,
+             "the two signatures have different bytes");
+    check_id(sqisign_verify_with_message_id(ida, idmsg, idlen, sma, CRYPTO_BYTES, pk) == 0 &&
+             sqisign_verify_with_message_id(idb, idmsg, idlen, smb, CRYPTO_BYTES, pk) == 0 &&
+             memcmp(ida, idb, sizeof(ida)) == 0,
+             "same pk+payload gives the same message ID");
+    {
+      static const unsigned char domain[] = "Orisign/SQIsign/message-id/v1";
+      unsigned char ebuf[sizeof(domain) - 1 + CRYPTO_PUBLICKEYBYTES + sizeof(idmsg) - 1];
+      unsigned char *p = ebuf;
+      memcpy(p, domain, sizeof(domain) - 1); p += sizeof(domain) - 1;
+      memcpy(p, pk, CRYPTO_PUBLICKEYBYTES); p += CRYPTO_PUBLICKEYBYTES;
+      memcpy(p, idmsg, idlen);
+      shake256(probe, ORISIGN_MESSAGE_ID_BYTES, ebuf, sizeof(ebuf));
+      check_id(memcmp(ida, probe, sizeof(ida)) == 0,
+               "ID equals SHAKE256(domain || pk || payload)");
+    }
+    check_id(sqisign_verify_with_message_id(idc, othermsg, otherlen, smc, CRYPTO_BYTES, pk) == 0 &&
+             memcmp(idc, ida, sizeof(idc)) != 0,
+             "different payload gives a different ID");
+    check_id(sqisign_verify_with_message_id(idk2, idmsg, idlen, smk2, CRYPTO_BYTES, pk2) == 0 &&
+             memcmp(idk2, ida, sizeof(idk2)) != 0,
+             "different public key gives a different ID");
+
+    memcpy(probe, sentinel, sizeof(probe));
+    check_id(sqisign_verify_with_message_id(probe, idmsg, idlen, sma, CRYPTO_BYTES - 1, pk) != 0 &&
+             memcmp(probe, sentinel, sizeof(probe)) == 0,
+             "wrong siglen rejected, ID buffer untouched");
+    memcpy(probe, sentinel, sizeof(probe));
+    check_id(sqisign_verify_with_message_id(probe, othermsg, otherlen, sma, CRYPTO_BYTES, pk) != 0 &&
+             memcmp(probe, sentinel, sizeof(probe)) == 0,
+             "wrong payload rejected, ID buffer untouched");
+    memcpy(probe, sentinel, sizeof(probe));
+    check_id(sqisign_verify_with_message_id(probe, idmsg, idlen, sma, CRYPTO_BYTES, pk2) != 0 &&
+             memcmp(probe, sentinel, sizeof(probe)) == 0,
+             "wrong public key rejected, ID buffer untouched");
+    check_id(sqisign_verify_with_message_id(NULL, idmsg, idlen, sma, CRYPTO_BYTES, pk) != 0,
+             "NULL ID output rejected");
+
+    /* Deterministic invalid admission case: sma is valid only for idmsg,
+     * so submitting it for othermsg must be rejected and inserted
+     * nowhere. */
+    check_id(id_admit(pk, othermsg, otherlen, sma) == 0 && id_reg_count == 0,
+             "signature for a different payload is not admitted to the ID registry");
+    check_id(id_admit(pk, idmsg, idlen, sma) == 1,
+             "first valid signature for the payload is admitted");
+    check_id(id_admit(pk, idmsg, idlen, smb) == 2,
+             "alternate encoding for the same payload is a duplicate");
+    check_id(id_admit(pk, othermsg, otherlen, smc) == 1 && id_reg_count == 2,
+             "a different payload is admitted (two IDs stored)");
+
+    /* A=0 public-key encoding caveat: the verifier reconstructs the E0
+     * basis without consulting the hint byte, so the same signature
+     * verifies under 256 key encodings with different IDs. Applications
+     * must therefore use the raw 65-byte key as the identity. */
+    {
+      ec_curve_t curve0;
+      ec_basis_t basis0, basis1;
+      int got0, got1, same;
+      memset(&curve0, 0, sizeof(curve0));
+      fp2_set_zero(&curve0.A);
+      fp2_set_one(&curve0.C);
+      got0 = ec_curve_to_basis_2f_from_hint(&basis0, &curve0, TORSION_EVEN_POWER, 0);
+      got1 = ec_curve_to_basis_2f_from_hint(&basis1, &curve0, TORSION_EVEN_POWER, 1);
+      same = fp2_is_equal(&basis0.P.x, &basis1.P.x) &&
+             fp2_is_equal(&basis0.P.z, &basis1.P.z) &&
+             fp2_is_equal(&basis0.Q.x, &basis1.Q.x) &&
+             fp2_is_equal(&basis0.Q.z, &basis1.Q.z) &&
+             fp2_is_equal(&basis0.PmQ.x, &basis1.PmQ.x) &&
+             fp2_is_equal(&basis0.PmQ.z, &basis1.PmQ.z);
+      check_id(got0 && got1 && same,
+               "A=0 key: hint byte does not change the verifier basis");
+    }
   }
 
   printf("\n=== ATTACK HARNESS RESULT ===\n");

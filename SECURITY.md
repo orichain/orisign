@@ -23,6 +23,35 @@ within the current matrix bound. Other runs passed. The cross-message
 checks in the recorded forgery runs rejected all sampled attempts.
 See `AUDIT.md` §4a for the scope and results.
 
+### Application-layer replay contract
+
+Signer-side probing reduces but does not eliminate alternate encodings.
+Because the observed accepted variants are always for the same message and
+public key, applications can make them harmless by deriving transaction
+identity from the signed payload instead of the signature:
+
+- `sqisign_verify_with_message_id()` (see `api.h`) verifies and returns
+  `SHAKE256("Orisign/SQIsign/message-id/v1" ‖ pk ‖ m)`. All signature
+  encodings that verify for the same key bytes and payload share this ID.
+- Use that ID as the replay key and store accepted IDs in consensus
+  state, inserting only after a successful verification. Never derive a
+  transaction ID or nullifier from the signature bytes. The stored ID
+  set grows with every accepted payload; bound it with per-key
+  nonce/UTXO rules and a pruning window.
+- Sign a canonical, length-prefixed payload that binds the chain ID,
+  application domain, transaction type, nonce and all other
+  consensus-relevant fields, and use the exact 65-byte public key
+  (including the hint byte) for both verification and ID computation.
+  If identity is derived from the curve rather than the raw key bytes,
+  define one canonical key encoding first; the A=0 curve accepts any
+  hint byte, so the raw 65-byte key is the safe default.
+- The regression checks for this contract live in
+  `test/test_sig_attacks.c` (case 17).
+
+This closes same-message replay at the application layer. It does not
+make SQIsign strongly unforgeable; systems that require a unique
+signature object cannot use this scheme in its current form.
+
 ### Signature format
 
 `CRYPTO_BYTES` is 148. The former 164- and 180-byte formats appended a

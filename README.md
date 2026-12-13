@@ -33,6 +33,7 @@ when `nvcc` is absent.
 |----------|--------|
 | Can an existing signature be changed and still verify? | Alternate encodings of the same signature have passed verification. The matrix bound excludes only some alternate encodings. |
 | What did the forgery tests find? | Earlier sampled tests found no cross-message forgery. See `SECURITY.md` for the remaining same-message issue. |
+| Is SQIsign safe to use in a transaction system? | Conditionally — only if the application follows the replay contract in the API section (authentication of (key, payload) only; replay keyed by the message ID, never by signature bytes). |
 | How does ML-KEM handle modified ciphertexts? | Implicit rejection selects a fallback secret. In the recorded bit-flip sweep, none of the 27 392 mutations reproduced the original secret. |
 | What input checks are in place for SQIsign? | The byte API checks signature length, null pointers and canonical field encodings. CPU and GPU verification cap basis searches. |
 
@@ -133,6 +134,41 @@ domain string without its trailing NUL and the serialized public key.
 Signature encodings for the same key bytes and payload share this ID.
 Include application context and any transaction nonce in the signed
 payload. The application enforces its replay policy.
+
+### Using SQIsign in a transaction system
+
+SQIsign signatures are not unique: different encodings of a signature can
+verify for the same key and payload (see `SECURITY.md` §1). This does not
+affect message authenticity, and the recorded test campaigns found no
+cross-message forgery, but applications must follow these rules:
+
+- Treat the signature as authentication of `(public key, payload)` only.
+  Never derive a transaction ID, nullifier or any other unique object
+  from the signature bytes.
+- Use the message ID above as the replay key and store accepted IDs in
+  consensus state, not just the mempool. Insert an ID only after
+  `sqisign_verify_with_message_id()` succeeds; a failed verification
+  leaves the ID buffer untouched and must not insert anything.
+- Bound the stored ID set: it grows with every accepted payload. Per-key
+  nonce/UTXO monotonicity plus a pruning window keeps the state bounded
+  where the protocol allows.
+- Sign a canonical, length-prefixed payload that binds every
+  consensus-relevant field: chain ID, application domain, transaction
+  type, nonce, fees, recipient and amount. Do not include per-submission
+  randomness or the signature itself in the payload.
+- Use the exact 65-byte public key, including the hint byte, for both
+  verification and ID computation; do not normalize or strip the hint.
+  If account identity is derived from the curve (or j-invariant) rather
+  than the raw key bytes, define one canonical key encoding first: the
+  A=0 curve accepts any hint byte, so the raw 65-byte key is the safe
+  default.
+- After GPU batch verification, deduplicate by ID and serialize ID
+  insertion; the batch API reports only accept/reject and does not
+  compute IDs.
+
+These rules close same-message replay at the application layer. They do
+not make SQIsign strongly unforgeable, and a transaction ID that hashes
+the signature bytes remains malleable.
 
 ### GPU verification (`gpu/gpu_verify.h`)
 

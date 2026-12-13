@@ -170,6 +170,21 @@ Supported platforms: **Rocky Linux 10.3** (full, incl. CUDA 13.x) and
    applies, commits and pushes after approval. Pushing is owner-only. (If
    remote work is required, use a fork or a patch file.)
 
+## SQIsign usage contract
+
+- SQIsign signatures are not unique: alternate encodings of the same
+  signature can verify. Treat a signature as authentication of
+  `(public key, payload)` only, never as a unique object.
+- The application replay key is the message ID from
+  `sqisign_verify_with_message_id()` in `api.h`: SHAKE256 of the domain
+  string, the serialized public key and the signed payload. Preserve
+  this contract in any change to `api.h`, and never derive identity
+  from signature bytes or claim strong unforgeability.
+- `README.md` and `SECURITY.md` must keep stating the malleability and
+  these replay rules; a change that removes or weakens that guidance
+  violates the contract. The regression checks live in
+  `test/test_sig_attacks.c` (case 17).
+
 ## Protected areas and contracts
 
 All files outside `draft/` and `integrationtest/` are locked to agents. The
