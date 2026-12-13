@@ -93,12 +93,8 @@ static inline int sqisign_sign(unsigned char *sm, unsigned long long *smlen, con
     *smlen = 0;
     goto err;
   }
+  /* protocols_sign() has already computed the digest of this signature. */
   signature_to_bytes((char *)sm, &sigt);
-  /* The first CRYPTO_PUBLICKEYBYTES bytes of sk are the public key.
-   * (protocols_sign already canonicalizes the matrix and sets this same
-   * binding; recomputing here keeps the serialized form self-consistent.) */
-  sqisign_bind(sigt.bind, &sigt, sk, sm + CRYPTO_BYTES, (size_t)mlen);
-  memcpy(sm + CRYPTO_BYTES - ORISIGN_BIND_BYTES, sigt.bind, ORISIGN_BIND_BYTES);
   *smlen = CRYPTO_BYTES + mlen;
 err:
   secret_key_finalize(&skt);
@@ -106,7 +102,6 @@ err:
 }
 
 static inline int sqisign_verify(const unsigned char *m, unsigned long long mlen, const unsigned char *sig, unsigned long long siglen, const unsigned char *pk) {
-  int ret = 0;
   public_key_t pkt = { 0 };
   signature_t sigt;
   /* Fail closed on every malformed-input class before touching the
@@ -121,18 +116,7 @@ static inline int sqisign_verify(const unsigned char *m, unsigned long long mlen
   if (!fp2_encoding_is_canonical(pk) || !fp2_encoding_is_canonical(sig)) return -1;
   public_key_from_bytes(&pkt, (const char *)pk);
   signature_from_bytes(&sigt, (const char *)sig);
-  /* Reject an inconsistent digest before invoking the core verifier. */
-  {
-    uint8_t expect[ORISIGN_BIND_BYTES];
-    uint8_t diff = 0;
-    sqisign_bind(expect, &sigt, pk, m, (size_t)mlen);
-    for (int i = 0; i < ORISIGN_BIND_BYTES; i++) {
-      diff |= (uint8_t)(expect[i] ^ sigt.bind[i]);
-    }
-    if (diff != 0) return -1;
-  }
-  ret = !protocols_verify(&sigt, &pkt, m, (size_t)mlen);
-  return ret;
+  return protocols_verify_status(&sigt, &pkt, m, (size_t)mlen);
 }
 
 #endif /* api_h */

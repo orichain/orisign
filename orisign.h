@@ -741,8 +741,9 @@ static inline int compute_commitment_curve_verify(ec_curve_t *E_com, const ec_ba
 
 static inline void compute_bind(uint8_t *bind, const signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t mlen);
 
-static inline int protocols_verify(signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t l) {
-  int verify;
+/* Return 0 for valid, -1 for a digest mismatch, and 1 for other
+ * verification failures. Both CPU entry points use this checked path. */
+static inline int protocols_verify_status(signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t l) {
   /* Check the public digest before the curve and challenge checks. */
   {
     uint8_t expect[ORISIGN_BIND_BYTES];
@@ -751,39 +752,42 @@ static inline int protocols_verify(signature_t *sig, const public_key_t *pk, con
     for (int i = 0; i < ORISIGN_BIND_BYTES; i++) {
       diff |= (uint8_t)(expect[i] ^ sig->bind[i]);
     }
-    if (diff != 0) return 0;
+    if (diff != 0) return -1;
   }
-  if (!check_canonical_basis_change_matrix(sig)) return 0;
+  if (!check_canonical_basis_change_matrix(sig)) return 1;
   int pow_dim2_deg_resp = SQIsign_response_length - (int)sig->two_resp_length - (int)sig->backtracking;
-  if (pow_dim2_deg_resp < 0) return 0;
-  if (pow_dim2_deg_resp == 1) return 0;
-  if (!ec_curve_verify_A(&(pk->curve).A)) return 0;
+  if (pow_dim2_deg_resp < 0) return 1;
+  if (pow_dim2_deg_resp == 1) return 1;
+  if (!ec_curve_verify_A(&(pk->curve).A)) return 1;
   ec_curve_t E_aux;
-  if (!ec_curve_init_from_A(&E_aux, &sig->E_aux_A)) return 0;
+  if (!ec_curve_init_from_A(&E_aux, &sig->E_aux_A)) return 1;
   /* Runtime check (not assert): pk is attacker-controlled at this API
    * level, and an unnormalized curve must reject, never abort the process
    * in assert-enabled builds. The A24 flag is normalized downstream by
    * compute_challenge_verify, so it is not part of the acceptance rule. */
-  if (!fp2_is_one(&pk->curve.C)) return 0;
+  if (!fp2_is_one(&pk->curve.C)) return 1;
   ec_curve_t E_chall;
   if (!compute_challenge_verify(&E_chall, sig, &pk->curve, pk->hint_pk)) {
-    return 0;
+    return 1;
   }
   ec_basis_t B_chall_can, B_aux_can;
   if (!challenge_and_aux_basis_verify(&B_chall_can, &B_aux_can, &E_chall, &E_aux, sig, pow_dim2_deg_resp)) {
-    return 0;
+    return 1;
   }
   if (sig->two_resp_length > 0) {
     if (!two_response_isogeny_verify(&E_chall, &B_chall_can, sig, pow_dim2_deg_resp)) {
-      return 0;
+      return 1;
     }
   }
   ec_curve_t E_com;
-  if (!compute_commitment_curve_verify(&E_com, &B_chall_can, &B_aux_can, &E_chall, &E_aux, pow_dim2_deg_resp)) return 0;
+  if (!compute_commitment_curve_verify(&E_com, &B_chall_can, &B_aux_can, &E_chall, &E_aux, pow_dim2_deg_resp)) return 1;
   scalar_t chk_chall;
   hash_to_challenge(&chk_chall, pk, &E_com, m, l);
-  verify = mp_compare(sig->chall_coeff, chk_chall, NWORDS_ORDER) == 0;
-  return verify;
+  return mp_compare(sig->chall_coeff, chk_chall, NWORDS_ORDER) != 0;
+}
+
+static inline int protocols_verify(signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t l) {
+  return protocols_verify_status(sig, pk, m, l) == 0;
 }
 
 static inline char *public_key_to_bytes(char *enc, const public_key_t *pk) {
