@@ -5,12 +5,18 @@ This file documents known security-relevant properties of `liborisign`
 and how to test them.  Run `make test-attacks` to exercise the attack
 harness.
 
+These notes record the development team's findings for this codebase.
+They are not an independent security audit.
+
 ## 1. SQIsign signature malleability (open)
 
 Different encodings of a signature for the same public key and message
 can pass verification. The matrix bound introduced in `eb87c0d`
 excludes some of the known alternate encodings. The signer self-verifies
-the bounded matrix before returning.
+the bounded matrix before returning and also probes structured top-bit
+mutants, re-signing with a fresh commitment when one verifies. A later
+full forgery run still found one accepted multi-bit mutant outside
+that probe set.
 
 A recorded CPU test run of `fc7f288` accepted a same-message variant
 within the current matrix bound. Other runs passed. The cross-message

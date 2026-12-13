@@ -3,14 +3,21 @@
 Post-quantum cryptography library built around **SQIsign (level 1)** — the
 isogeny-based signature scheme — extended with:
 
-- **GPU-accelerated batch verification** (CUDA): a bit-exact port of the
-  SQIsign verifier, one signature per CUDA thread. Built for verifier
-  services, block explorers and validators that check many signatures.
+- **GPU-accelerated batch verification** (CUDA): a CUDA port of the
+  SQIsign verifier, cross-checked against the CPU implementation,
+  one signature per CUDA thread. Built for verifier services, block
+  explorers and validators that check many signatures.
 - **ML-KEM** key encapsulation: ML-KEM-512/768/1024 with known-answer
   tests based on FIPS 203 vectors.
 - **A 148-byte SQIsign signature format** with explicit input checks in
   the byte API. Same-message signature malleability remains; see
   `SECURITY.md`.
+
+> **Experimental code.** This repository is a readable rewrite of the
+> upstream SQIsign level-1 code with additional GPU/ML-KEM code and
+> local hardening. It has not been independently audited and is not
+> intended for production use or for protecting real assets. See
+> `SECURITY.md` for known limitations.
 
 Everything builds into a single `liborisign.a`; `api.h` is the one public
 header for all three components.
@@ -39,9 +46,9 @@ when `nvcc` is absent.
 | `*.h/.c`      | SQIsign core (field/EC/theta arithmetic, protocols, serialization) |
 | `api.h`       | unified public API: SQIsign + ML-KEM + GPU verification         |
 | `gpu/`        | CUDA verification backend (kernel, host API, CPU stubs, benchmark) |
-| `mlkem/`      | ML-KEM (FIPS 203) implementation, KAT headers, benchmark        |
+| `mlkem/`      | ML-KEM implementation, FIPS 203 KAT headers and benchmark (see limitations below) |
 | `test/`       | signature attack harness                                        |
-| `AUDIT.md`    | audit report (scope, findings, coverage, reproducibility)       |
+| `AUDIT.md`    | development review notes (scope, findings, coverage)            |
 | `SECURITY.md` | known findings, status and mitigations                          |
 | `AGENTS.md`   | rules for AI agents working on this repo                        |
 | `CONTRIBUTING.md` | contribution guide                                            |
@@ -138,9 +145,10 @@ orisign_gpu_verify_batch(&pk, sigs, msgs, msg_lens, N, results);
 int ok = orisign_gpu_verify(&sig, &pk, msg, len);
 ```
 
-The device code is a bit-exact port of `protocols_verify()` (struct layout
-parity enforced with `static_assert`); `bench_gpu_verify` cross-checks GPU
-vs CPU on every case, including reject paths. On CUDA-less builds the API
+The device code ports `protocols_verify()` (struct layout parity
+enforced with `static_assert`); `bench_gpu_verify` cross-checks GPU vs
+CPU on the sampled valid and tampered cases it exercises, including
+reject paths. On CUDA-less builds the API
 is provided by CPU stubs that fail gracefully.
 
 Performance (RTX 2060 SUPER, CUDA 13.3, Rocky Linux 10.3, i5-11400F):
@@ -205,7 +213,10 @@ and remaining gaps.
 The field is F_p² with p = 5·2²⁴⁸ − 1 (2-adicity 2²⁴⁸, matching the
 torsion), in the upstream p255-style 5×51-bit unsaturated Montgomery
 representation. The core is derived from the NIST-submission SQIsign
-(level 1) codebase; see `NOTICE` and `LICENSE`.
+(level 1) codebase; see `NOTICE` and `LICENSE`. Local checks added in
+this rewrite (canonical field encodings and a tightened matrix bound)
+reject some encodings that upstream accepts, so signatures here are
+not claimed to be interchangeable with upstream SQIsign test vectors.
 
 ## Contributing
 

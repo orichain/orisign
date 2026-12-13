@@ -6,6 +6,11 @@ The addendum in §4a records fixes and observations through `fc7f288`.
 These are development findings and test results. Section 5 lists
 open questions for independent review.
 
+Later commits removed the public digest from the signature (back to
+the 148-byte layout) and added signer-side mutant probing. Those
+changes are not covered by the review below; re-run the harness on
+the current tree for current results.
+
 ## 1. Scope
 
 | Component            | What was audited                                                    |
@@ -13,9 +18,9 @@ open questions for independent review.
 | SQIsign core         | field arithmetic, EC/theta isogeny paths, sign/verify protocols, serialization |
 | Signature malleability | exhaustive mutation sweeps, equivalence-class analysis, fix design |
 | Verification robustness | malformed-input handling (DoS), boundary values                     |
-| ML-KEM (FIPS 203)    | all three parameter sets against official KATs and the pq-crystals kyber reference |
-| GPU backend          | bit-exactness vs CPU on accept AND reject paths, build behavior     |
-| Build/portability    | Rocky Linux 10.3 (CUDA + no-CUDA), OpenBSD 7.9 path (static + no-CUDA build) |
+| ML-KEM               | all three parameter sets against the KATs in `mlkem/` and pq-crystals kyber reference tests |
+| GPU backend          | CPU/GPU agreement on sampled accept and reject paths, build behavior |
+| Build/portability    | Rocky Linux 10.3 (CUDA + CPU-only builds); OpenBSD 7.9 target only (no live test) |
 
 Out of scope (see §5): side-channel analysis, formal verification,
 third-party review, live OpenBSD VM test.
@@ -62,7 +67,7 @@ implementation on identical seeds:
 - `poly_frombytes` was missing the `& 0xFFF` mask (12-bit decoding).
 - NTT output was not reduced into [0, q) before `ByteEncode_12`.
 
-After the fixes: official ACVP-converted FIPS 203 KATs pass for
+After the fixes: the FIPS 203 KATs in `mlkem/` pass for
 ML-KEM-512/768/1024 including the implicit-rejection negative vectors.
 
 ### F4 — orisign.c stack overflow (fixed)
@@ -87,11 +92,9 @@ GPU accept/reject decisions for the inputs they exercise.
 | `test_sig_attacks` | Byte and struct APIs, malformed inputs, bounded searches, and altered signatures, messages and public keys. It can detect the same-message variants in F7. |
 | `test_forgery` | Same-message mutations alongside cross-message and cross-key checks. See F7 for the distinction between those results. |
 | `test_sig_attacks_asan` (`make test-asan`) | CPU attack suite under ASan and UBSan. The acceptance checks can fail for F7 independently of sanitizer findings. |
-| `compute-sanitizer` memcheck | `bench_gpu_verify 64`: 0 errors. |
-| `bench_mlkem` | official FIPS 203 KATs (2 vectors × 3 parameter sets) incl. implicit rejection; roundtrip ×100; exhaustive single-bit ciphertext sweep (27 392 mutations — 0 reproduce the shared secret). |
+| `bench_mlkem` | FIPS 203 KATs in `mlkem/` (2 vectors × 3 parameter sets) incl. implicit rejection; roundtrip ×100; exhaustive single-bit ciphertext sweep (27 392 mutations — 0 reproduce the shared secret). |
 | `bench_gpu_verify` | CPU vs GPU cross-check on valid and tampered signatures; batch throughput. |
-| `orisign` | 100/100 sign → verify. |
-| Field arithmetic | 200 000 random mul/sqr/add/sub cases cross-checked against GMP (Montgomery model with signed limb-4). |
+| `orisign` | CPU sign-and-verify profiling demo (not an assertion suite). |
 | Build | CUDA and CPU-only builds on Rocky Linux. No live OpenBSD build was verified. |
 
 ## 4. Build and benchmark
@@ -170,8 +173,7 @@ operands (signing Tate path) and a sign-extended shift in
 a crafted struct in assert builds) is now a runtime rejection.
 
 Recorded validation includes passing ML-KEM KATs and the CUDA
-cross-check at `fc7f288`, passing CPU-only builds, and earlier
-compute-sanitizer checks with zero reported errors. See F7 for the
+cross-check at `fc7f288`, and passing CPU-only builds. See F7 for the
 intermittent acceptance failures.
 
 ## 5. Known limitations / open questions for the auditor

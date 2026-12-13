@@ -4,15 +4,15 @@ Thanks for your interest in contributing! This repository contains a
 post-quantum cryptography toolkit:
 
 - **SQIsign (level 1)** — isogeny-based signatures (core, CPU-only).
-- **GPU verification backend** — bit-exact CUDA port of the SQIsign
-  verifier for high-throughput batch verification.
-- **ML-KEM (FIPS 203)** — KEM (ML-KEM-512/768/1024), validated against
-  the official FIPS 203 test vectors.
+- **GPU verification backend** — CUDA port of the SQIsign verifier,
+  cross-checked against the CPU implementation.
+- **ML-KEM** — KEM (ML-KEM-512/768/1024) tested with the FIPS 203
+  KATs in `mlkem/` (see `README.md` for input-check limitations).
 
-## Supported platforms
+## Tested and target platforms
 
-- Rocky Linux 10.3 (with CUDA 13.x — GPU backend enabled when nvcc exists)
-- OpenBSD 7.9 (CPU-only; the GPU backend is skipped automatically)
+- Rocky Linux 10.3 (tested, with CUDA 13.x — GPU backend enabled when nvcc exists)
+- OpenBSD 7.9 (CPU-only target; not live-tested — the GPU backend is skipped automatically)
 
 Code that only works on one of these must be clearly guarded and degrade
 gracefully elsewhere (see `Makefile` CUDA detection).
@@ -27,10 +27,10 @@ make bench      # ML-KEM KAT tests + GPU verify cross-check/benchmark
 ## Ground rules
 
 1. **Correctness is non-negotiable.**
-   - The GPU verifier is a bit-exact port of `protocols_verify()`
+   - The GPU verifier is a CUDA port of `protocols_verify()`
      (`orisign.h`). `bench_gpu_verify` cross-checks CPU vs GPU results on
-     every run, including tampered signatures — keep it green.
-   - ML-KEM changes must keep `bench_mlkem` green (official FIPS 203 KATs,
+     the sampled cases it exercises, including tampered signatures — keep it green.
+   - ML-KEM changes must keep `bench_mlkem` green (the KATs in `mlkem/`,
      including the implicit-rejection vectors).
 2. **Keep constants in sync.** `gpu/gpu_constants.cuh` mirrors the
    precomputed data in `globals.c`. A change to one requires the other in
@@ -39,7 +39,7 @@ make bench      # ML-KEM KAT tests + GPU verify cross-check/benchmark
    recursion, fixed-size arrays, no GMP on device, layout parity between
    `gsig_t`/`gpk_t` and the host structs.
 4. **Portability.** Use `randombytes()` (not raw `getrandom`), plain C11,
-   and keep OpenBSD 7.9 building (`pkg_add gmp` + `make`).
+   and keep the OpenBSD CPU-only build working (`pkg_add gmake gmp` + `gmake`).
 5. **Licenses.** Preserve license headers of third-party files
    (`fips202.*`, `randombytes.*`); KAT headers in `mlkem/` are
    NIST/ACVP-derived test data.
