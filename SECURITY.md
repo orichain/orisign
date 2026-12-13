@@ -8,10 +8,9 @@ harness.
 ## 1. SQIsign signature malleability (open)
 
 Different encodings of a signature for the same public key and message
-can pass verification. The public, unkeyed `bind` digest checks
-consistency and can be computed from the public inputs. The matrix
-bound introduced in `eb87c0d` excludes some of the known alternate
-encodings. The signer self-verifies the bounded matrix before returning.
+can pass verification. The matrix bound introduced in `eb87c0d`
+excludes some of the known alternate encodings. The signer self-verifies
+the bounded matrix before returning.
 
 A recorded CPU test run of `fc7f288` accepted a same-message variant
 within the current matrix bound. Other runs passed. The cross-message
@@ -20,11 +19,11 @@ See `AUDIT.md` §4a for the scope and results.
 
 ### Signature format
 
-`CRYPTO_BYTES` is 180: the 148-byte signature prefix is followed by a
-32-byte `bind = SHAKE256(pk ‖ mlen ‖ message ‖ signature-prefix)` field.
-The verifier rejects the older 148- and 164-byte formats. It also rejects
-180-byte signatures whose matrix entries are outside the permitted range,
-including some produced before `eb87c0d`.
+`CRYPTO_BYTES` is 148. The former 164- and 180-byte formats appended a
+public checksum, which is omitted in this format. The byte verifier
+rejects signatures of those lengths. Older 148-byte signatures use the
+same layout and still have to meet the current checks, including the
+tighter matrix bound from `eb87c0d`.
 
 ## 2. Public API verification (fixed)
 
@@ -33,10 +32,10 @@ binding comparison failed, and ignored `siglen` entirely (always reading
 `CRYPTO_BYTES`).  Every tampered signature, wrong message and wrong key
 tested through the byte API was accepted.  The garbage-signature section
 of the old harness also had its pass/fail condition inverted, which is
-why this shipped unnoticed.  The API now fails closed: nonzero return on
-binding mismatch, `siglen != CRYPTO_BYTES`, NULL arguments, and
+why this shipped unnoticed. The API rejects `siglen != CRYPTO_BYTES`,
+invalid NULL arguments and
 non-canonical Fp encodings of the public-key or auxiliary-curve
-coefficient (see §4).  `sqisign_sign()` likewise validates its arguments
+coefficient (see §4) before protocol verification. `sqisign_sign()` likewise validates its arguments
 and a malformed secret-key encoding instead of signing with a garbage
 basis.
 
@@ -54,9 +53,8 @@ verification failure observed in the sanitizer build.
 
 ## 4. Bounded searches and canonical encodings (fixed)
 
-With a recomputed binding an attacker reaches the basis-reconstruction
-searches in `find_nA_x_coord` / `find_nqr_factor` with fully crafted
-curves.  The CPU `find_nqr_factor` could restart forever at its cap; the
+Verification uses `find_nA_x_coord` and `find_nqr_factor` to reconstruct
+bases from the input curves. The CPU `find_nqr_factor` could restart forever at its cap; the
 GPU versions had no cap at all and an 8-bit counter that wrapped.  Both
 searches are now capped (4096 steps, fail-closed) on CPU and GPU, the GPU
 also gained the CPU's square-A hint guard, and `mp_shiftl` guards the

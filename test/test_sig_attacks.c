@@ -8,7 +8,7 @@
  * Cases:
  *   1. baseline: valid signature accepted
  *   2. forgery: valid signature vs wrong message / wrong public key
- *   3. exhaustive single-bit flips over every byte of the signature (1184)
+ *   3. exhaustive single-bit flips over every byte of the signature
  *   4. single-bit flips over every byte of the public key (520)
  *   5. boundary probes: backtracking/two_resp_length extremes,
  *      pow_dim2_deg_resp == 1, all-ones matrix, zero matrix, zero challenge,
@@ -18,12 +18,12 @@
  *   8. random garbage signatures through the public byte API
  *   9. exhaustive 256-value sweeps of every 1-byte field
  *  10. public byte API: exhaustive sig/pk bit flips, siglen misuse, NULLs
- *  11. active attacker recomputing the public binding after mutation
+ *  11. structured signature mutations through the verifier
  *  12. non-canonical Fp encodings (component + p aliases, p, 2^256-1)
  *  13. message edge cases (empty, NUL, binary, 64 KiB, truncated/extended)
  *  14. third-key cross-verification through the byte API
  *  15. GPU host API robustness (NULL/empty/oversize/mixed batches)
- *  16. adversarial curves/hints with recomputed bind (deep verify path;
+ *  16. adversarial curves/hints (deep verify path;
  *      must reject AND terminate — run under a timeout)
  *
  * Every mutated case must be rejected.  An ACCEPTED mutant is a real
@@ -37,7 +37,7 @@
 #include "../gpu/gpu_verify.h"
 #include "../utilities.h"
 
-#define SIGMUT_MAX (CRYPTO_BYTES * 8)     /* 180 * 8 = 1440 */
+#define SIGMUT_MAX (CRYPTO_BYTES * 8)
 #define PKMUT_MAX (CRYPTO_PUBLICKEYBYTES * 8) /* 65 * 8 = 520 */
 #define FUZZ_N 500
 #define GARBAGE_N 200
@@ -109,7 +109,7 @@ static void check_batch(const char *name, const public_key_t *pkt, const signatu
 /* Verify one byte-level case through the public sqisign_verify() API.
  * expect=1 means sqisign_verify must return 0 (valid); expect=0 means it
  * must return nonzero. This exercises the exact entry point applications
- * use — length checks, canonical-encoding checks and the binding gate. */
+ * use — length checks, canonical-encoding checks and protocol verification. */
 static void check_api(const char *name, const unsigned char *msg, size_t msglen,
                       const unsigned char *sig, unsigned long long siglen,
                       const unsigned char *pk, int expect) {
@@ -120,13 +120,6 @@ static void check_api(const char *name, const unsigned char *msg, size_t msglen,
            expect ? "accept" : "reject");
     g_fails++;
   }
-}
-
-/* Recompute the (public) signature binding for a mutated signature, the
- * way an active attacker who knows the format would. */
-static void recompute_bind(signature_t *sig, const public_key_t *pkt,
-                           const unsigned char *msg, size_t msglen) {
-  compute_bind(sig->bind, sig, pkt, msg, msglen);
 }
 
 static void set_fp2_small(fp2_t *x, uint64_t re, uint64_t im) {
@@ -401,7 +394,7 @@ int main(void) {
 
   /* 10. Public byte API exhaustive flips + length/NULL handling.
    * Everything here goes through sqisign_verify() exactly as an
-   * application would: a binding mismatch, a truncated/extended siglen
+   * application would: an invalid signature, a truncated/extended siglen
    * or a NULL argument must be a nonzero (reject) return, never a crash
    * and never success. */
   printf("10. public byte API (sqisign_verify)\n");
@@ -424,7 +417,7 @@ int main(void) {
     }
     {
       unsigned char padded[CRYPTO_BYTES + 1088];
-      const unsigned long long bad_lens[] = { 0, 1, 63, 64, 147, 148, 179, 181, 244, 1268 };
+      const unsigned long long bad_lens[] = { 0, 1, 63, 64, 147, 149, 164, 179, 180, 181, 244, 1268 };
       memset(padded, 0, sizeof(padded));
       memcpy(padded, sigb, CRYPTO_BYTES);
       for (size_t t = 0; t < sizeof(bad_lens) / sizeof(bad_lens[0]); t++) {
@@ -459,10 +452,8 @@ int main(void) {
     }
   }
 
-  /* 11. Active attacker: recompute the (public) binding after mutating a
-   * field. The binding alone cannot stop this — the underlying verifier
-   * plus the canonical matrix bound must reject every mutant. */
-  printf("11. bind-recomputing attacker\n");
+  /* 11. Structured mutations that exercise the protocol checks. */
+  printf("11. structured signature checks\n");
   {
     char name[96];
     signature_t t;
@@ -471,8 +462,7 @@ int main(void) {
       for (int e = 0; e < 4; e++) {
         t = sig;
         t.mat_Bchall_can_to_B_chall[e >> 1][e & 1][bit >> 6] ^= (1ULL << (bit & 63));
-        recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
-        snprintf(name, sizeof(name), "recomputed-bind flip entry%d bit%d", e, bit);
+        snprintf(name, sizeof(name), "matrix flip entry%d bit%d", e, bit);
         check_case(name, &pkt, &t, (const unsigned char *)msg, msglen, 0);
       }
     }
@@ -487,8 +477,7 @@ int main(void) {
               t.mat_Bchall_can_to_B_chall[e >> 1][e & 1][bit >> 6] ^= (1ULL << (bit & 63));
             }
           }
-          recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
-          snprintf(name, sizeof(name), "recomputed-bind joint bit%d mask%d", bits[w], mask);
+          snprintf(name, sizeof(name), "matrix joint bit%d mask%d", bits[w], mask);
           check_case(name, &pkt, &t, (const unsigned char *)msg, msglen, 0);
         }
       }
@@ -500,45 +489,41 @@ int main(void) {
             t.mat_Bchall_can_to_B_chall[e >> 1][e & 1][(f - 2) >> 6] ^= (1ULL << ((f - 2) & 63));
           }
         }
-        recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
-        snprintf(name, sizeof(name), "recomputed-bind joint f-1/f-2 mask%d", mask);
+        snprintf(name, sizeof(name), "matrix joint f-1/f-2 mask%d", mask);
         check_case(name, &pkt, &t, (const unsigned char *)msg, msglen, 0);
       }
     }
-    t = sig; t.chall_coeff[0] ^= 1ULL; recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
-    check_case("recomputed-bind challenge bit0", &pkt, &t, (const unsigned char *)msg, msglen, 0);
-    t = sig; t.chall_coeff[3] ^= (1ULL << 63); recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
-    check_case("recomputed-bind challenge top limb", &pkt, &t, (const unsigned char *)msg, msglen, 0);
-    t = sig; t.hint_aux ^= 1; recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
-    check_case("recomputed-bind hint_aux flip", &pkt, &t, (const unsigned char *)msg, msglen, 0);
-    t = sig; t.hint_chall ^= 1; recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
-    check_case("recomputed-bind hint_chall flip", &pkt, &t, (const unsigned char *)msg, msglen, 0);
+    t = sig; t.chall_coeff[0] ^= 1ULL;
+    check_case("challenge bit0", &pkt, &t, (const unsigned char *)msg, msglen, 0);
+    t = sig; t.chall_coeff[3] ^= (1ULL << 63);
+    check_case("challenge top limb", &pkt, &t, (const unsigned char *)msg, msglen, 0);
+    t = sig; t.hint_aux ^= 1;
+    check_case("hint_aux flip", &pkt, &t, (const unsigned char *)msg, msglen, 0);
+    t = sig; t.hint_chall ^= 1;
+    check_case("hint_chall flip", &pkt, &t, (const unsigned char *)msg, msglen, 0);
     if (sig.backtracking < 126) {
-      t = sig; t.backtracking++; recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
-      check_case("recomputed-bind backtracking+1", &pkt, &t, (const unsigned char *)msg, msglen, 0);
+      t = sig; t.backtracking++;
+      check_case("backtracking+1", &pkt, &t, (const unsigned char *)msg, msglen, 0);
     }
     if (sig.two_resp_length < 126) {
-      t = sig; t.two_resp_length++; recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
-      check_case("recomputed-bind two_resp+1", &pkt, &t, (const unsigned char *)msg, msglen, 0);
+      t = sig; t.two_resp_length++;
+      check_case("two_resp+1", &pkt, &t, (const unsigned char *)msg, msglen, 0);
     }
-    t = sig; t.E_aux_A.re[0] ^= 1ULL; recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
-    check_case("recomputed-bind E_aux flip", &pkt, &t, (const unsigned char *)msg, msglen, 0);
+    t = sig; t.E_aux_A.re[0] ^= 1ULL;
+    check_case("E_aux flip", &pkt, &t, (const unsigned char *)msg, msglen, 0);
     t = sig; memcpy(t.mat_Bchall_can_to_B_chall, sig2.mat_Bchall_can_to_B_chall, sizeof(t.mat_Bchall_can_to_B_chall));
-    recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
-    check_case("recomputed-bind matrix transplant", &pkt, &t, (const unsigned char *)msg, msglen, 0);
+    check_case("matrix transplant", &pkt, &t, (const unsigned char *)msg, msglen, 0);
     t = sig; memcpy(t.chall_coeff, sig2.chall_coeff, sizeof(t.chall_coeff));
-    recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
-    check_case("recomputed-bind challenge transplant", &pkt, &t, (const unsigned char *)msg, msglen, 0);
-    t = sig; t.E_aux_A = sig2.E_aux_A; recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
-    check_case("recomputed-bind E_aux transplant", &pkt, &t, (const unsigned char *)msg, msglen, 0);
+    check_case("challenge transplant", &pkt, &t, (const unsigned char *)msg, msglen, 0);
+    t = sig; t.E_aux_A = sig2.E_aux_A;
+    check_case("E_aux transplant", &pkt, &t, (const unsigned char *)msg, msglen, 0);
     t = sig;
-    compute_bind(t.bind, &t, &pkt, (const unsigned char *)"other message", 13);
-    check_case("bind recomputed for other message", &pkt, &t, (const unsigned char *)"other message", 13, 0);
+    check_case("different message", &pkt, &t, (const unsigned char *)"other message", 13, 0);
     {
-      unsigned char recomputed_bytes[CRYPTO_BYTES];
-      signature_to_bytes((char *)recomputed_bytes, &t);
-      check_api("bind recomputed for other message (api)", (const unsigned char *)"other message", 13,
-                recomputed_bytes, CRYPTO_BYTES, pk, 0);
+      unsigned char encoded_bytes[CRYPTO_BYTES];
+      signature_to_bytes((char *)encoded_bytes, &t);
+      check_api("different message (api)", (const unsigned char *)"other message", 13,
+                encoded_bytes, CRYPTO_BYTES, pk, 0);
     }
   }
 
@@ -752,10 +737,10 @@ int main(void) {
     }
   }
 
-  /* 16. Adversarial curves/hints with a recomputed bind, reaching the
+  /* 16. Adversarial curves/hints, reaching the
    * deep verification path (basis searches). Every case must reject AND
    * terminate — run the harness under a timeout so a hang is a failure. */
-  printf("16. adversarial curves with recomputed bind\n");
+  printf("16. adversarial curves and hints\n");
   {
     char name[96];
     signature_t t;
@@ -766,36 +751,30 @@ int main(void) {
       set_fp2_small(&pkx.curve.A, squares[s], 0);
       pkx.hint_pk = 1; /* hint_P=0, hint_A=1: nqr search path */
       t = sig;
-      recompute_bind(&t, &pkx, (const unsigned char *)msg, msglen);
       snprintf(name, sizeof(name), "pk A=%llu square, hint=1 (nqr search)", (unsigned long long)squares[s]);
       check_case(name, &pkx, &t, (const unsigned char *)msg, msglen, 0);
     }
     pkx = pkt; set_fp2_small(&pkx.curve.A, 4, 0); pkx.hint_pk = 0;
-    t = sig; recompute_bind(&t, &pkx, (const unsigned char *)msg, msglen);
+    t = sig;
     check_case("pk A=4 square but hint claims nonsquare", &pkx, &t, (const unsigned char *)msg, msglen, 0);
     pkx = pkt; set_fp2_small(&pkx.curve.A, 3, 0); pkx.hint_pk = 0;
-    t = sig; recompute_bind(&t, &pkx, (const unsigned char *)msg, msglen);
+    t = sig;
     check_case("pk A=3 hint=0 (nA search)", &pkx, &t, (const unsigned char *)msg, msglen, 0);
     pkx = pkt; set_fp2_small(&pkx.curve.A, 0, 0); pkx.hint_pk = 0;
-    t = sig; recompute_bind(&t, &pkx, (const unsigned char *)msg, msglen);
+    t = sig;
     check_case("pk A=0 (j=0 curve)", &pkx, &t, (const unsigned char *)msg, msglen, 0);
     pkx = pkt; set_fp2_small(&pkx.curve.A, 2, 0); pkx.hint_pk = 0;
-    t = sig; recompute_bind(&t, &pkx, (const unsigned char *)msg, msglen);
+    t = sig;
     check_case("pk A=2 (forbidden)", &pkx, &t, (const unsigned char *)msg, msglen, 0);
     t = sig; set_fp2_small(&t.E_aux_A, 4, 0); t.hint_aux = 1;
-    recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
     check_case("E_aux A=4 square, hint_aux=1", &pkt, &t, (const unsigned char *)msg, msglen, 0);
     t = sig; set_fp2_small(&t.E_aux_A, 4, 0); t.hint_aux = 0;
-    recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
     check_case("E_aux A=4 square, hint_aux=0", &pkt, &t, (const unsigned char *)msg, msglen, 0);
     t = sig; set_fp2_small(&t.E_aux_A, 3, 0); t.hint_aux = 0;
-    recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
     check_case("E_aux A=3, hint_aux=0 (nA search)", &pkt, &t, (const unsigned char *)msg, msglen, 0);
     t = sig; set_fp2_small(&t.E_aux_A, 0, 0); t.hint_aux = 0;
-    recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
     check_case("E_aux A=0 (j=0 curve)", &pkt, &t, (const unsigned char *)msg, msglen, 0);
     t = sig; set_fp2_small(&t.E_aux_A, 2, 0); t.hint_aux = 0;
-    recompute_bind(&t, &pkt, (const unsigned char *)msg, msglen);
     check_case("E_aux A=2 (forbidden)", &pkt, &t, (const unsigned char *)msg, msglen, 0);
   }
 

@@ -28,29 +28,16 @@
  *   sqisign_verify                 : 0 iff the signature is valid,
  *                                    nonzero otherwise (including NULL
  *                                    arguments, wrong siglen, non-canonical
- *                                    encodings and binding mismatches).
+ *                                    encodings).
  *                                    Verification always fails closed.
  */
 
 #define CRYPTO_SECRETKEYBYTES 353
 #define CRYPTO_PUBLICKEYBYTES 65
-#define CRYPTO_BYTES 180
+#define CRYPTO_BYTES SQISIGN_SIGNATURE_BYTES
 #define ORISIGN_MESSAGE_ID_BYTES 32
 
 #define CRYPTO_ALGNAME "SQIsign_lvl1"
-
-/* Compute the public 256-bit digest of the key, message and signature
- * prefix. A matching digest is a consistency check. */
-static inline void sqisign_bind(uint8_t *bind, const signature_t *sig, const unsigned char *pk, const unsigned char *m, size_t mlen) {
-  public_key_t pkt = { 0 };
-  if (bind == NULL) return;
-  if (sig == NULL || pk == NULL || (m == NULL && mlen > 0)) {
-    memset(bind, 0, ORISIGN_BIND_BYTES);
-    return;
-  }
-  public_key_from_bytes(&pkt, (const char *)pk);
-  compute_bind(bind, sig, &pkt, m, mlen);
-}
 
 static inline int sqisign_keypair(unsigned char *pk, unsigned char *sk) {
   int ret = 0;
@@ -94,7 +81,6 @@ static inline int sqisign_sign(unsigned char *sm, unsigned long long *smlen, con
     *smlen = 0;
     goto err;
   }
-  /* protocols_sign() has already computed the digest of this signature. */
   signature_to_bytes((char *)sm, &sigt);
   *smlen = CRYPTO_BYTES + mlen;
 err:

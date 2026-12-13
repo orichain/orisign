@@ -5,8 +5,8 @@
  * produce a signature that verifies for a changed target message?
  *
  * Covered: replay/transplant onto bit-flipped, truncated and extended
- * messages (raw and with a recomputed binding), from-scratch garbage
- * (raw and rebound), rogue-key substitution, challenge-recomputation
+ * messages (raw and after re-encoding), from-scratch garbage
+ * (raw and re-encoded), rogue-key substitution, challenge-recomputation
  * attempts, exhaustive small-field sweeps under the target message,
  * and cross-message component mixing.  Every attempt must be REJECTED
  * by sqisign_verify(); a GPU cross-check covers the strongest cases.
@@ -57,13 +57,11 @@ static void decode(const unsigned char *bytes, signature_t *sig) {
   signature_from_bytes(sig, (const char *)bytes);
 }
 
-/* Serialize `sig` after recomputing its bind for (pk,msg) — the active
- * attacker move — then try to verify it for that message under pk. */
-static void expect_reject_rebind(const char *what, signature_t *sig, const public_key_t *pkt,
-                                 const unsigned char *pkbytes,
-                                 const unsigned char *msg, size_t msglen) {
+/* Serialize a test signature and check the public byte verifier. */
+static void expect_reject_encoded(const char *what, const signature_t *sig,
+                                  const unsigned char *pkbytes,
+                                  const unsigned char *msg, size_t msglen) {
   unsigned char buf[CRYPTO_BYTES];
-  compute_bind(sig->bind, sig, pkt, msg, msglen);
   bytes_of(sig, buf);
   expect_reject(what, msg, msglen, buf, CRYPTO_BYTES, pkbytes);
 }
@@ -161,23 +159,23 @@ int main(void) {
   }
   expect_reject("msg2 (mallory)", (const unsigned char *)msg2, len2, sig1b, CRYPTO_BYTES, pk);
 
-  section("A3 sig1 with bind recomputed for the changed message");
+  section("A3 re-encoded sig1 with a changed message");
   for (size_t i = 0; i < len1 * 8; i += 7) {
     unsigned char m2[128];
     signature_t t = sig1;
     memcpy(m2, msg1, len1);
     m2[i / 8] ^= (unsigned char)(1u << (i % 8));
-    expect_reject_rebind("rebind bitflipped msg", &t, &pkt, pk, m2, len1);
+    expect_reject_encoded("re-encoded sig1 with bitflipped msg", &t, pk, m2, len1);
   }
   for (size_t l = 0; l < len1; l += 5) {
     signature_t t = sig1;
-    expect_reject_rebind("rebind truncated msg", &t, &pkt, pk, (const unsigned char *)msg1, l);
+    expect_reject_encoded("re-encoded sig1 with truncated msg", &t, pk, (const unsigned char *)msg1, l);
   }
   {
     signature_t t = sig1;
-    expect_reject_rebind("rebind msg2 mallory", &t, &pkt, pk, (const unsigned char *)msg2, len2);
+    expect_reject_encoded("re-encoded sig1 with msg2", &t, pk, (const unsigned char *)msg2, len2);
     t = sig1;
-    expect_reject_rebind("rebind empty msg", &t, &pkt, pk, (const unsigned char *)"", 0);
+    expect_reject_encoded("re-encoded sig1 with empty msg", &t, pk, (const unsigned char *)"", 0);
   }
 
   /* ---- B. from-scratch forgery: only pk + target message known ---- */
@@ -197,13 +195,13 @@ int main(void) {
     for (int b = 0; b < CRYPTO_BYTES; b++) buf[b] = (unsigned char)b;
     expect_reject("counting sig", (const unsigned char *)msg2, len2, buf, CRYPTO_BYTES, pk);
   }
-  section("B3 random garbage with bind recomputed for msg2");
+  section("B3 re-encoded random garbage for msg2");
   for (int i = 0; i < 200; i++) {
     unsigned char junk[CRYPTO_BYTES];
     signature_t t;
     for (int b = 0; b < CRYPTO_BYTES; b++) junk[b] = (unsigned char)rng_next();
     decode(junk, &t);
-    expect_reject_rebind("garbage+rebind", &t, &pkt, pk, (const unsigned char *)msg2, len2);
+    expect_reject_encoded("re-encoded garbage", &t, pk, (const unsigned char *)msg2, len2);
   }
 
   section("B4 rogue key: attacker signs msg2 with own key");
@@ -215,8 +213,8 @@ int main(void) {
     decode(ownb, &own);
     expect_reject("rogue sig under victim pk (raw)", (const unsigned char *)msg2, len2,
                   ownb, CRYPTO_BYTES, pk);
-    expect_reject_rebind("rogue sig rebind to victim pk", &own, &pkt, pk,
-                         (const unsigned char *)msg2, len2);
+    expect_reject_encoded("re-encoded rogue sig under victim pk", &own, pk,
+                          (const unsigned char *)msg2, len2);
   }
 
   section("B5 challenge-recomputation forgery attempts");
@@ -227,37 +225,37 @@ int main(void) {
       signature_t t = sig1;
       ec_curve_init_from_A(&com, &bases[v]->E_aux_A);
       hash_to_challenge(&t.chall_coeff, &pkt, &com, (const unsigned char *)msg2, len2);
-      expect_reject_rebind("chall recomputed (E_aux com)", &t, &pkt, pk,
-                           (const unsigned char *)msg2, len2);
+      expect_reject_encoded("chall recomputed (E_aux com)", &t, pk,
+                            (const unsigned char *)msg2, len2);
     }
     {
       signature_t t = sig1;
       hash_to_challenge(&t.chall_coeff, &pkt, &pkt.curve, (const unsigned char *)msg2, len2);
-      expect_reject_rebind("chall recomputed (pk com)", &t, &pkt, pk,
-                           (const unsigned char *)msg2, len2);
+      expect_reject_encoded("chall recomputed (pk com)", &t, pk,
+                            (const unsigned char *)msg2, len2);
     }
   }
 
-  section("B6 small-field sweeps on sig1, bind recomputed for msg2");
+  section("B6 small-field sweeps on sig1 for msg2");
   for (int v = 0; v < 256; v++) {
     signature_t t = sig1;
     t.backtracking = (uint8_t)v;
-    expect_reject_rebind("backtracking sweep", &t, &pkt, pk, (const unsigned char *)msg2, len2);
+    expect_reject_encoded("backtracking sweep", &t, pk, (const unsigned char *)msg2, len2);
   }
   for (int v = 0; v < 256; v++) {
     signature_t t = sig1;
     t.two_resp_length = (uint8_t)v;
-    expect_reject_rebind("two_resp sweep", &t, &pkt, pk, (const unsigned char *)msg2, len2);
+    expect_reject_encoded("two_resp sweep", &t, pk, (const unsigned char *)msg2, len2);
   }
   for (int v = 0; v < 256; v++) {
     signature_t t = sig1;
     t.hint_aux = (uint8_t)v;
-    expect_reject_rebind("hint_aux sweep", &t, &pkt, pk, (const unsigned char *)msg2, len2);
+    expect_reject_encoded("hint_aux sweep", &t, pk, (const unsigned char *)msg2, len2);
   }
   for (int v = 0; v < 256; v++) {
     signature_t t = sig1;
     t.hint_chall = (uint8_t)v;
-    expect_reject_rebind("hint_chall sweep", &t, &pkt, pk, (const unsigned char *)msg2, len2);
+    expect_reject_encoded("hint_chall sweep", &t, pk, (const unsigned char *)msg2, len2);
   }
 
   /* ---- C. cross-message component mixing from oracle signatures ---- */
@@ -271,23 +269,23 @@ int main(void) {
         signature_t t;
         /* E_aux transplant */
         t = *oracle[src]; t.E_aux_A = oracle[1 - src]->E_aux_A;
-        expect_reject_rebind("E_aux mix", &t, &pkt, pk, (const unsigned char *)targets[tgt], tlens[tgt]);
+        expect_reject_encoded("E_aux mix", &t, pk, (const unsigned char *)targets[tgt], tlens[tgt]);
         /* matrix transplant */
         t = *oracle[src];
         memcpy(t.mat_Bchall_can_to_B_chall, oracle[1 - src]->mat_Bchall_can_to_B_chall,
                sizeof(t.mat_Bchall_can_to_B_chall));
-        expect_reject_rebind("matrix mix", &t, &pkt, pk, (const unsigned char *)targets[tgt], tlens[tgt]);
+        expect_reject_encoded("matrix mix", &t, pk, (const unsigned char *)targets[tgt], tlens[tgt]);
         /* challenge transplant */
         t = *oracle[src];
         memcpy(t.chall_coeff, oracle[1 - src]->chall_coeff, sizeof(t.chall_coeff));
-        expect_reject_rebind("challenge mix", &t, &pkt, pk, (const unsigned char *)targets[tgt], tlens[tgt]);
+        expect_reject_encoded("challenge mix", &t, pk, (const unsigned char *)targets[tgt], tlens[tgt]);
         /* hints+lengths transplant */
         t = *oracle[src];
         t.hint_aux = oracle[1 - src]->hint_aux;
         t.hint_chall = oracle[1 - src]->hint_chall;
         t.backtracking = oracle[1 - src]->backtracking;
         t.two_resp_length = oracle[1 - src]->two_resp_length;
-        expect_reject_rebind("hints/lengths mix", &t, &pkt, pk, (const unsigned char *)targets[tgt], tlens[tgt]);
+        expect_reject_encoded("hints/lengths mix", &t, pk, (const unsigned char *)targets[tgt], tlens[tgt]);
       }
     }
   }
@@ -338,8 +336,8 @@ int main(void) {
   }
   sec_end();
 
-  /* ---- F. bind-recomputed structured random forgery ---- */
-  sec_begin("F structured random forgery (rebind, full verify)");
+  /* ---- F. structured random forgery ---- */
+  sec_begin("F structured random forgery");
   for (int i = 0; i < 2000; i++) {
     signature_t t = sig1;
     int bt = (int)(rng_next() % 127);
@@ -359,11 +357,11 @@ int main(void) {
     t.chall_coeff[3] = 0;
     t.hint_aux = (uint8_t)rng_next();
     t.hint_chall = (uint8_t)rng_next();
-    expect_reject_rebind("structured random forgery", &t, &pkt, pk, (const unsigned char *)msg2, len2);
+    expect_reject_encoded("structured random forgery", &t, pk, (const unsigned char *)msg2, len2);
   }
   sec_end();
 
-  /* ---- G. challenge/matrix arithmetic attacks (rebind) ---- */
+  /* ---- G. challenge/matrix arithmetic attacks ---- */
   sec_begin("G challenge randomization + matrix arithmetic + top-bit joints");
   for (int i = 0; i < 1000; i++) {
     signature_t t = sig1;
@@ -371,14 +369,14 @@ int main(void) {
     t.chall_coeff[1] = rng_next();
     t.chall_coeff[2] = rng_next();
     t.chall_coeff[3] = rng_next();
-    expect_reject_rebind("random challenge", &t, &pkt, pk, (const unsigned char *)msg2, len2);
+    expect_reject_encoded("random challenge", &t, pk, (const unsigned char *)msg2, len2);
   }
   for (int e = 0; e < 4; e++) {
     for (int k = 0; k < 128; k++) {
       for (int sub = 0; sub < 2; sub++) {
         signature_t t = sig1;
         add_or_sub_2exp(t.mat_Bchall_can_to_B_chall[e >> 1][e & 1], k, sub);
-        expect_reject_rebind("matrix +/-2^k (same msg)", &t, &pkt, pk, (const unsigned char *)msg1, len1);
+        expect_reject_encoded("matrix +/-2^k (same msg)", &t, pk, (const unsigned char *)msg1, len1);
       }
     }
   }
@@ -393,7 +391,7 @@ int main(void) {
           if (m1 & (1 << e)) t.mat_Bchall_can_to_B_chall[e >> 1][e & 1][(f - 1) >> 6] ^= (1ULL << ((f - 1) & 63));
           if (m2 & (1 << e)) t.mat_Bchall_can_to_B_chall[e >> 1][e & 1][(f - 2) >> 6] ^= (1ULL << ((f - 2) & 63));
         }
-        expect_reject_rebind("joint f-1/f-2 patterns (same msg)", &t, &pkt, pk, (const unsigned char *)msg1, len1);
+        expect_reject_encoded("joint f-1/f-2 patterns (same msg)", &t, pk, (const unsigned char *)msg1, len1);
       }
     }
   }
@@ -406,18 +404,18 @@ int main(void) {
       signature_t t = sig1;
       t.backtracking = (uint8_t)bt;
       t.two_resp_length = (uint8_t)two;
-      expect_reject_rebind("bt x two exhaustive", &t, &pkt, pk, (const unsigned char *)msg2, len2);
+      expect_reject_encoded("bt x two exhaustive", &t, pk, (const unsigned char *)msg2, len2);
     }
   }
   for (int i = 0; i < 2000; i++) {
     signature_t t = sig1;
     t.hint_aux = (uint8_t)rng_next();
     t.hint_chall = (uint8_t)rng_next();
-    expect_reject_rebind("hint pair sample", &t, &pkt, pk, (const unsigned char *)msg2, len2);
+    expect_reject_encoded("hint pair sample", &t, pk, (const unsigned char *)msg2, len2);
   }
   sec_end();
 
-  /* ---- I. adversarial small curves (E_aux and pk), rebound ---- */
+  /* ---- I. adversarial small curves (E_aux and pk) ---- */
   sec_begin("I adversarial small curves E_aux / pk");
   for (uint64_t re = 0; re <= 20; re++) {
     for (uint64_t im = 0; im <= 3; im++) {
@@ -425,7 +423,7 @@ int main(void) {
       fp_set_small(&t.E_aux_A.re, re);
       fp_set_small(&t.E_aux_A.im, im);
       t.hint_aux = (uint8_t)((re + im) % 2 ? 1 : sig1.hint_aux);
-      expect_reject_rebind("E_aux small curve", &t, &pkt, pk, (const unsigned char *)msg1, len1);
+      expect_reject_encoded("E_aux small curve", &t, pk, (const unsigned char *)msg1, len1);
     }
   }
   for (uint64_t re = 0; re <= 20; re++) {
@@ -436,7 +434,6 @@ int main(void) {
       fp_set_small(&pkx.curve.A.re, re);
       fp_set_small(&pkx.curve.A.im, im);
       pkx.hint_pk = (uint8_t)((re + im) % 3); /* 0,1,2 hint patterns */
-      compute_bind(t.bind, &t, &pkx, (const unsigned char *)msg1, len1);
       public_key_to_bytes((char *)pkxbytes, &pkx);
       {
         unsigned char buf[CRYPTO_BYTES];
@@ -472,7 +469,7 @@ int main(void) {
       if (mask & 4) memcpy(t.chall_coeff, donor.chall_coeff, sizeof(t.chall_coeff));
       if (mask & 8) { t.hint_aux = donor.hint_aux; t.hint_chall = donor.hint_chall; }
       if (mask & 16) { t.backtracking = donor.backtracking; t.two_resp_length = donor.two_resp_length; }
-      expect_reject_rebind("massive oracle mix -> msg2", &t, &pkt, pk, (const unsigned char *)msg2, len2);
+      expect_reject_encoded("massive oracle mix -> msg2", &t, pk, (const unsigned char *)msg2, len2);
     }
     for (int i = 0; i < 500; i++) {
       signature_t base, donor, t;
@@ -497,7 +494,7 @@ int main(void) {
         bytes_of(&base, bb);
         if (memcmp(tb, bb, CRYPTO_BYTES) == 0) continue; /* unchanged genuine oracle sig */
       }
-      expect_reject_rebind("massive oracle mix -> own msg", &t, &pkt, pk, (const unsigned char *)bmsg, strlen(bmsg));
+      expect_reject_encoded("massive oracle mix -> own msg", &t, pk, (const unsigned char *)bmsg, strlen(bmsg));
     }
   }
   sec_end();
@@ -511,7 +508,6 @@ int main(void) {
     signature_t t = sig1;
     if (v == pkt.hint_pk) continue; /* the genuine pk itself */
     pkx.hint_pk = (uint8_t)v;
-    compute_bind(t.bind, &t, &pkx, (const unsigned char *)msg1, len1);
     public_key_to_bytes((char *)pkxbytes, &pkx);
     bytes_of(&t, buf);
     expect_reject("pk hint substitution", (const unsigned char *)msg1, len1, buf, CRYPTO_BYTES, pkxbytes);
@@ -527,15 +523,14 @@ int main(void) {
     fp2_mul_small(&pkx.curve.A, &pkt.curve.A, 1); /* copy A */
     fp_mul(&pkx.curve.A.re, &pkt.curve.A.re, &scale);
     fp_mul(&pkx.curve.A.im, &pkt.curve.A.im, &scale);
-    compute_bind(t.bind, &t, &pkx, (const unsigned char *)msg1, len1);
     public_key_to_bytes((char *)pkxbytes, &pkx);
     bytes_of(&t, buf);
     expect_reject("isomorphic pk A/t^2 substitution", (const unsigned char *)msg1, len1, buf, CRYPTO_BYTES, pkxbytes);
   }
   sec_end();
 
-  /* ---- L. GPU batch of 4096 rebound forgeries ---- */
-  sec_begin("L GPU batch 4096 rebound forgeries");
+  /* ---- L. GPU batch of 4096 forgery attempts ---- */
+  sec_begin("L GPU batch 4096 forgery attempts");
   if (orisign_gpu_available()) {
     const size_t BN = 4096;
     signature_t *batch = (signature_t *)malloc(BN * sizeof(signature_t));
@@ -547,7 +542,6 @@ int main(void) {
         signature_t t = sig1;
         t.chall_coeff[0] ^= rng_next();
         t.chall_coeff[1] ^= rng_next();
-        compute_bind(t.bind, &t, &pkt, (const unsigned char *)msg2, len2);
         batch[i] = t;
         bmsgs[i] = (const unsigned char *)msg2;
         blens[i] = len2;
@@ -584,7 +578,6 @@ int main(void) {
     unsigned char buf[CRYPTO_BYTES];
     signature_t t = sig1;
     int gpu_acc = 0, gpu_n = 0;
-    compute_bind(t.bind, &t, &pkt, (const unsigned char *)msg2, len2);
     bytes_of(&t, buf);
     signature_t dec;
     decode(buf, &dec);
@@ -593,7 +586,6 @@ int main(void) {
     ec_curve_t com;
     ec_curve_init_from_A(&com, &sig1.E_aux_A);
     hash_to_challenge(&t.chall_coeff, &pkt, &com, (const unsigned char *)msg2, len2);
-    compute_bind(t.bind, &t, &pkt, (const unsigned char *)msg2, len2);
     gpu_n++; if (orisign_gpu_verify(&t, &pkt, (const unsigned char *)msg2, len2)) gpu_acc++;
     printf("  GPU: %d/%d accepted (want 0)\n", gpu_acc, gpu_n);
     g_attempts += gpu_n;

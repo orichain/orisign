@@ -33,8 +33,10 @@ bringing `CRYPTO_BYTES` to 180. The digest can be recomputed from public
 data. See F7 for the matrix bound and the remaining acceptance of some
 alternate encodings under that bound.
 
-**Migration.** The verifier rejects the earlier 148- and 164-byte
-formats. See `SECURITY.md` for compatibility within the 180-byte format.
+**Migration.** The current byte verifier accepts only the 148-byte layout
+and rejects the intervening 164- and 180-byte formats. The canonical
+matrix bound still applies to signatures from the original 148-byte
+implementation. See `SECURITY.md`.
 
 ### F2 — Denial of service on malformed inputs (fixed)
 
@@ -114,10 +116,10 @@ remains open.
 `siglen`.  Probe evidence (pre-fix): byte flips at 11/11 sampled
 positions, wrong message, wrong pk, and siglen ∈ {0…244} all returned 0.
 The old garbage section's check was inverted (`!= 0` treated as failure),
-masking it.  Fix: fail-closed returns, exact-length and NULL checks,
-canonical-encoding checks, constant-time binding compare; harness §10
-exhaustively flips all 1440 signature bits and 520 pk bits through the
-byte API.
+masking it. The historical fix added fail-closed returns, exact-length
+and NULL checks, and canonical-encoding checks. Harness §10 exercises
+these checks and flips every bit of the current signature and public
+key encodings through the byte API.
 
 ### F7 — Matrix malleability under the current bound (open)
 
@@ -152,7 +154,7 @@ bind could hang a CPU thread or a GPU warp indefinitely.  Both searches
 are capped at 4096 steps and fail closed (CPU + GPU mirror), the GPU
 gained the square-A hint guard, and `mp_shiftl`/`gpu_mp_shiftl` guard
 shift 0 / ≥64 (reachable via the tightened bound at backtracking=126).
-Harness §16 drives these paths with recomputed binds under a timeout.
+Harness §16 exercises these paths under a timeout.
 
 ### F10 — Non-canonical encodings, ignored RNG failure, latent UB (fixed)
 
@@ -202,11 +204,11 @@ intermittent acceptance failures.
 
 ## 6. Where an external auditor should focus
 
-- `orisign.h`: `hash_to_challenge`, `protocols_verify` (binding placement,
-  challenge recomputation), `compute_and_set_basis_change_matrix`.
+- `orisign.h`: `hash_to_challenge`, the challenge check in
+  `protocols_verify`, and `compute_and_set_basis_change_matrix`.
 - `theta.h` / `ec.h`: the verify-mode checks and their invariants (F1 root
   cause), the capped searches (F2).
 - `mlkem/mlkem.c`: NTT/basemul/compress against FIPS 203 §4–§6.
 - `gpu/gpu_*.cuh`: bit-exactness discipline and the inlining budget.
-- `api.h`: serialization round-trips, the binding computation, and the
-  `siglen` handling (the API reads exactly `CRYPTO_BYTES`).
+- `api.h`: serialization round-trips, input checks, and `siglen`
+  handling (the API reads exactly `CRYPTO_BYTES` after validation).

@@ -8,7 +8,7 @@ isogeny-based signature scheme — extended with:
   services, block explorers and validators that check many signatures.
 - **ML-KEM** key encapsulation: ML-KEM-512/768/1024 with known-answer
   tests based on FIPS 203 vectors.
-- **A 180-byte SQIsign signature format** with explicit input checks in
+- **A 148-byte SQIsign signature format** with explicit input checks in
   the byte API. Same-message signature malleability remains; see
   `SECURITY.md`.
 
@@ -24,8 +24,8 @@ when `nvcc` is absent.
 
 | Question | Answer |
 |----------|--------|
-| Can an existing signature be changed and still verify? | Alternate encodings of the same signature have passed verification. The public `bind` field checks consistency; the matrix bound excludes only some alternate encodings. |
-| What did the forgery tests find? | The recorded tests of the current verifier found no cross-message forgery. See `SECURITY.md` for the remaining same-message issue. |
+| Can an existing signature be changed and still verify? | Alternate encodings of the same signature have passed verification. The matrix bound excludes only some alternate encodings. |
+| What did the forgery tests find? | Earlier sampled tests found no cross-message forgery. See `SECURITY.md` for the remaining same-message issue. |
 | How does ML-KEM handle modified ciphertexts? | Implicit rejection selects a fallback secret. In the recorded bit-flip sweep, none of the 27 392 mutations reproduced the original secret. |
 | What input checks are in place for SQIsign? | The byte API checks signature length, null pointers and canonical field encodings. CPU and GPU verification cap basis searches. |
 
@@ -57,7 +57,7 @@ Requirements: C compiler (gcc or clang), GNU make, GMP development files
 ```sh
 make               # builds liborisign.a (SQIsign + ML-KEM [+ GPU object])
 make bench         # ML-KEM KAT tests + GPU verify cross-check/benchmark
-make test-attacks  # signature attack harness (5832 cases, CPU vs GPU)
+make test-attacks  # signature attack harness (CPU vs GPU)
 make test-asan     # same harness under ASan/UBSan with leak check (CPU)
 make orisign       # CPU sign/verify profiling binary
 make test          # bench + test-attacks + test-forgery
@@ -111,12 +111,11 @@ combined length. `sqisign_verify()` takes the message separately and
 requires the exact detached signature length, `CRYPTO_BYTES`.
 
 Sizes: `CRYPTO_PUBLICKEYBYTES` = 65, `CRYPTO_SECRETKEYBYTES` = 353,
-`CRYPTO_BYTES` = 180. The signature layout is
+`CRYPTO_BYTES` = 148. The signature layout is
 `E_aux_A ‖ backtracking ‖ two_resp_length ‖ basis-change matrix ‖
-challenge ‖ hints ‖ bind(32)`, where
-`bind = SHAKE256(pk ‖ mlen ‖ message ‖ signature prefix)` is a public
-digest checked by both verifiers. See `SECURITY.md` for the scope of
-the digest check and matrix bound.
+challenge ‖ hints`. The byte API rejects the former 164- and 180-byte
+formats and continues to enforce the current matrix bound. See
+`SECURITY.md` for migration details.
 
 For a stable identifier of verified data, call
 `sqisign_verify_with_message_id(id, m, mlen, sig, siglen, pk)` with an

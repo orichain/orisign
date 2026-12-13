@@ -66,7 +66,6 @@ typedef struct {
   uint64_t chall_coeff[GPU_NWORDS_ORDER];
   uint8_t hint_aux;
   uint8_t hint_chall;
-  uint8_t bind[32];
 } gsig_t;
 
 // Layout-compatible with public_key_t (types.h).

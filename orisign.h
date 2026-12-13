@@ -435,7 +435,6 @@ static inline void compute_and_set_basis_change_matrix(signature_t *sig, const e
 
 /* Defined below; forward-declared so the signer can canonicalize and
  * self-verify its output before returning it. */
-static inline void compute_bind(uint8_t *bind, const signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t mlen);
 static inline int protocols_verify(signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t l);
 
 /* Clear the top two bits (f-1 and f-2, f = 128-backtracking) of each
@@ -452,7 +451,6 @@ static inline int canonicalize_and_check_signature(signature_t *sig, const publi
       }
     }
   }
-  compute_bind(sig->bind, sig, pk, m, l);
   return protocols_verify(sig, pk, m, l);
 }
 
@@ -733,27 +731,11 @@ static inline int compute_commitment_curve_verify(ec_curve_t *E_com, const ec_ba
   return codomain_splits;
 }
 
-/* Size of the serialized signature without the trailing bind field. */
-#define SIGNATURE_PREFIX_BYTES (FP2_ENCODED_BYTES + 2 + 4 * ((SQIsign_response_length + 9) / 8) + (SECURITY_BITS / 8) + 2)
-#define ORISIGN_BIND_BYTES 32
-/* Serialized public key = curve A (fp2-encoded) + hint byte. */
-#define PUBLIC_KEY_BYTES (FP2_ENCODED_BYTES + 1)
+/* Serialized signature size, excluding structure padding. */
+#define SQISIGN_SIGNATURE_BYTES (FP2_ENCODED_BYTES + 2 + 4 * ((SQIsign_response_length + 9) / 8) + (SECURITY_BITS / 8) + 2)
 
-static inline void compute_bind(uint8_t *bind, const signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t mlen);
-
-/* Return 0 for valid, -1 for a digest mismatch, and 1 for other
- * verification failures. Both CPU entry points use this checked path. */
+/* Return 0 for valid and 1 for invalid. Both CPU entry points use this path. */
 static inline int protocols_verify_status(signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t l) {
-  /* Check the public digest before the curve and challenge checks. */
-  {
-    uint8_t expect[ORISIGN_BIND_BYTES];
-    uint8_t diff = 0;
-    compute_bind(expect, sig, pk, m, l);
-    for (int i = 0; i < ORISIGN_BIND_BYTES; i++) {
-      diff |= (uint8_t)(expect[i] ^ sig->bind[i]);
-    }
-    if (diff != 0) return -1;
-  }
   if (!check_canonical_basis_change_matrix(sig)) return 1;
   int pow_dim2_deg_resp = SQIsign_response_length - (int)sig->two_resp_length - (int)sig->backtracking;
   if (pow_dim2_deg_resp < 0) return 1;
@@ -858,8 +840,7 @@ static inline int secret_key_from_bytes(secret_key_t *sk, public_key_t *pk, cons
       &sk->canonical_basis, &sk->curve, TORSION_EVEN_POWER, pk->hint_pk);
 }
 
-/* Serialize everything except the trailing bind field. */
-static inline char *signature_prefix_to_bytes(char *enc, const signature_t *sig) {
+static inline void signature_to_bytes(char *enc, const signature_t *sig) {
   enc = fp2_to_bytes(enc, &sig->E_aux_A);
   *enc++ = sig->backtracking;
   *enc++ = sig->two_resp_length;
@@ -872,31 +853,7 @@ static inline char *signature_prefix_to_bytes(char *enc, const signature_t *sig)
   encode_digits(enc, sig->chall_coeff, nbytes);
   enc += nbytes;
   *enc++ = sig->hint_aux;
-  *enc++ = sig->hint_chall;
-  return enc;
-}
-
-/* Public digest of pk || mlen || message || signature prefix. */
-static inline void compute_bind(uint8_t *bind, const signature_t *sig, const public_key_t *pk, const unsigned char *m, size_t mlen) {
-  unsigned char pkbytes[PUBLIC_KEY_BYTES];
-  public_key_to_bytes((char *)pkbytes, pk);
-  unsigned char prefix[SIGNATURE_PREFIX_BYTES];
-  signature_prefix_to_bytes((char *)prefix, sig);
-  uint8_t lenbuf[8];
-  for (int i = 0; i < 8; i++) lenbuf[i] = (uint8_t)(mlen >> (8 * i));
-  shake256incctx ctx;
-  shake256_inc_init(&ctx);
-  shake256_inc_absorb(&ctx, pkbytes, PUBLIC_KEY_BYTES);
-  shake256_inc_absorb(&ctx, lenbuf, 8);
-  shake256_inc_absorb(&ctx, m, mlen);
-  shake256_inc_absorb(&ctx, prefix, sizeof(prefix));
-  shake256_inc_finalize(&ctx);
-  shake256_inc_squeeze(bind, ORISIGN_BIND_BYTES, &ctx);
-}
-
-static inline void signature_to_bytes(char *enc, const signature_t *sig) {
-  enc = signature_prefix_to_bytes(enc, sig);
-  memcpy(enc, sig->bind, ORISIGN_BIND_BYTES);
+  *enc = sig->hint_chall;
 }
 
 static inline void signature_from_bytes(signature_t *sig, const char *enc) {
@@ -912,7 +869,6 @@ static inline void signature_from_bytes(signature_t *sig, const char *enc) {
   decode_digits(sig->chall_coeff, enc, nbytes, NWORDS_ORDER);
   enc += nbytes;
   sig->hint_aux = *enc++;
-  sig->hint_chall = *enc++;
-  memcpy(sig->bind, enc, ORISIGN_BIND_BYTES);
+  sig->hint_chall = *enc;
 }
 
