@@ -13,7 +13,7 @@ isogeny-based signature scheme — extended with:
   the byte API. Same-message signature malleability remains; see
   `SECURITY.md`.
 
-> **Experimental code.** This repository is a readable rewrite of the
+> **Experimental code.** This repository is a rewrite of the
 > upstream SQIsign level-1 code with additional GPU/ML-KEM code and
 > local hardening. It has not been independently audited and is not
 > intended for production use or for protecting real assets. See
