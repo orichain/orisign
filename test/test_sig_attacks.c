@@ -98,7 +98,8 @@ static void check_batch(const char *name, const public_key_t *pkt, const signatu
         }
       }
     } else {
-      printf("  [WARN] %-58s GPU batch launch failed\n", name);
+      printf("  [FAIL] %-58s GPU batch launch failed\n", name);
+      g_fails++;
     }
     free(msgs); free(lens); free(gpu);
   }
@@ -805,6 +806,6 @@ int main(void) {
     printf("ALL ATTACKS REJECTED\n");
     return 0;
   }
-  printf("!!! ACCEPTED MUTANTS FOUND — possible vulnerability !!!\n");
+  printf("!!! SIGNATURE VERIFICATION CHECKS FAILED !!!\n");
   return 1;
 }

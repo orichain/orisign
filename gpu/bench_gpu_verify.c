@@ -58,16 +58,16 @@ int main(int argc, char **argv) {
   printf("%d signatures produced\n", NSIGS);
 
   /* CPU reference results */
-  uint8_t cpu_valid[NSIGS];
+  int cpu_valid_count = 0;
   signature_t tampered;
   tamper(&tampered, &sigs[0]);
   for (int i = 0; i < NSIGS; i++) {
-    cpu_valid[i] = protocols_verify(&sigs[i], &pkt, (const unsigned char *)msg, msglen) ? 1 : 0;
+    cpu_valid_count += protocols_verify(&sigs[i], &pkt, (const unsigned char *)msg, msglen) ? 1 : 0;
   }
   uint8_t cpu_tampered = protocols_verify(&tampered, &pkt, (const unsigned char *)msg, msglen) ? 1 : 0;
-  printf("CPU: valid = %d/%d, tampered accepted = %d (expect 1/1/0)\n",
-         cpu_valid[0] + cpu_valid[1] + cpu_valid[2] + cpu_valid[3], NSIGS, cpu_tampered);
-  if (!cpu_valid[0] || cpu_tampered) {
+  printf("CPU: valid = %d/%d, tampered accepted = %d (expect %d/%d and 0)\n",
+         cpu_valid_count, NSIGS, cpu_tampered, NSIGS, NSIGS);
+  if (cpu_valid_count != NSIGS || cpu_tampered) {
     printf("CPU reference itself failed — aborting\n");
     return 1;
   }
