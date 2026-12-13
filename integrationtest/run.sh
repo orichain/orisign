@@ -307,31 +307,43 @@ execute() {
     return 0
 }
 
+fail_prepare() {
+    printf '\nsetup_error: %s\n' "$1" >> "$SUMMARY"
+    finalize FAIL
+    rm -rf "$BUILD_DIR"
+    die "$1"
+}
+
 prepare_run() {
     RUN_ID=$(sanitize_run_id)
-    BUILD_DIR="$ROOT/build/$RUN_ID"
-    LOG_DIR="$ROOT/logs/$RUN_ID"
-    [ ! -e "$BUILD_DIR" ] || die "run already exists: $BUILD_DIR"
-    [ ! -e "$LOG_DIR" ] || die "run already exists: $LOG_DIR"
-    mkdir -p "$ROOT/build" "$ROOT/logs" "$LOG_DIR" "$BUILD_DIR"
+    build_path="$ROOT/build/$RUN_ID"
+    log_path="$ROOT/logs/$RUN_ID"
+    [ ! -e "$build_path" ] || die "run already exists: $build_path"
+    [ ! -e "$log_path" ] || die "run already exists: $log_path"
+    mkdir -p "$ROOT/build" "$ROOT/logs"
+    mkdir "$log_path" || die "cannot reserve run log directory: $log_path"
+    LOG_DIR=$log_path
+    if ! mkdir "$build_path"; then
+        rmdir "$LOG_DIR" || true
+        LOG_DIR=
+        die "cannot reserve run build directory: $build_path"
+    fi
+    BUILD_DIR=$build_path
     SUMMARY="$LOG_DIR/summary.log"
     {
         printf 'run_id: %s\n' "$RUN_ID"
         printf 'started: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
         printf 'command: %s\n\n' "$CMD"
     } > "$SUMMARY"
-    if ! copy_tree; then
-        rm -rf "$BUILD_DIR"
-        die "failed to copy the working tree"
+    write_meta
+    if ! run_step snapshot copy_tree; then
+        fail_prepare "failed to copy the working tree"
     fi
     if [ ! -f "$BUILD_DIR/Makefile" ]; then
-        rm -rf "$BUILD_DIR"
-        die "copy is missing Makefile"
+        fail_prepare "copy is missing Makefile"
     fi
-    write_meta
     if ! make_step clean clean; then
-        rm -rf "$BUILD_DIR"
-        die "make clean failed in the isolated copy"
+        fail_prepare "make clean failed in the isolated copy"
     fi
 }
 
@@ -348,21 +360,26 @@ finalize() {
 
 show_logs() {
     [ "$#" -le 1 ] || die "usage: $0 logs [run-id]"
+    summary=
     if [ "$#" -eq 1 ]; then
         case "$1" in
             ''|'.'|'..'|*[!A-Za-z0-9._-]*)
                 die "invalid run id: $1"
                 ;;
         esac
-        logdir="$ROOT/logs/$1"
+        summary="$ROOT/logs/$1/summary.log"
     else
-        logdir=$(ls -1dt "$ROOT"/logs/* 2>/dev/null | head -n 1 || true)
+        for candidate in "$ROOT"/logs/*/summary.log \
+            "$ROOT"/logs/.[!.]*/summary.log "$ROOT"/logs/..?*/summary.log; do
+            [ -f "$candidate" ] || continue
+            if [ -z "$summary" ] || [ "$candidate" -nt "$summary" ]; then
+                summary=$candidate
+            fi
+        done
     fi
-    if [ -z "${logdir:-}" ] || [ ! -f "$logdir/summary.log" ]; then
-        die "no run logs found"
-    fi
-    cat "$logdir/summary.log"
-    printf 'log_dir: %s\n' "$logdir"
+    [ -f "$summary" ] || die "no run logs found"
+    cat "$summary"
+    printf 'log_dir: %s\n' "${summary%/summary.log}"
 }
 
 clean_runs() {
